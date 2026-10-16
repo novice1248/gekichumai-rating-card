@@ -6,5 +6,5 @@ cd "$(dirname "$0")/.."
 PROJECT="gekichumai-card-3e325b"
 DIR="$(mktemp -d)"
 git archive HEAD | tar -x -C "$DIR"
-ASDF_NODEJS_VERSION=22.22.0 npx wrangler pages deploy "$DIR" --project-name="$PROJECT" --branch=main
+MISE_NODE_VERSION=22.22.0 npx wrangler pages deploy "$DIR" --project-name="$PROJECT" --branch=main
 rm -rf "$DIR"
