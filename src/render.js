@@ -1300,25 +1300,18 @@ export const CT_MAX_SONGS = 600;
 
 /**
  * 定数表に載せる譜面。対象曲（ベスト枠・新曲枠）と全曲取得の対象外譜面（extra）を合わせ、
- * range で絞る。auto は「対象曲すべて＋対象外のうち対象曲の最低定数−1.0以上」。
+ * 定数の範囲 range で絞る（min/max が無い側は無制限）。
  * チェックサム不一致のデータは対象曲だけにする（extraは署名の外に置けないため）
- * @param {{ mode: 'auto'|'custom', min?: number, max?: number }} [range]
+ * @param {{ min?: number|null, max?: number|null }} [range]
  * @returns {{ songs: object[], truncated: number }}
  */
-export function constTableSongs(data, range = { mode: 'auto' }, degraded = false) {
+export function constTableSongs(data, range = {}, degraded = false) {
   const targets = [...(data.best ?? []), ...(data.recent ?? [])];
   const extra = degraded ? [] : (data.extra ?? []);
   const lv = (s) => (typeof s.level === 'number' ? s.level : 0);
-  let picked;
-  if (range?.mode === 'custom' && !degraded) {
-    const lo = Number.isFinite(range.min) ? range.min : -Infinity;
-    const hi = Number.isFinite(range.max) ? range.max : Infinity;
-    picked = [...targets, ...extra].filter((s) => lv(s) >= lo - 1e-9 && lv(s) <= hi + 1e-9);
-  } else {
-    const consts = targets.filter((s) => s.isConstant).map(lv);
-    const floor = consts.length ? Math.min(...consts) - 1.0 : Infinity;
-    picked = [...targets, ...extra.filter((s) => lv(s) >= floor - 1e-9)];
-  }
+  const lo = Number.isFinite(range?.min) ? range.min : -Infinity;
+  const hi = Number.isFinite(range?.max) ? range.max : Infinity;
+  const picked = [...targets, ...extra].filter((s) => lv(s) >= lo - 1e-9 && lv(s) <= hi + 1e-9);
   // 同じ譜面（曲名・難易度・STD/DX）が重なったらスコアの高い方を残す
   const seen = new Map();
   for (const s of picked) {
@@ -1333,7 +1326,7 @@ export function constTableSongs(data, range = { mode: 'auto' }, degraded = false
 
 /** 定数表の譜面を譜面定数の降順にまとめる。
  *  チェックサム不一致のデータは定数を出さず整数Lvでまとめる（→ docs/specs.md） */
-export function constGroups(data, degraded = false, range = { mode: 'auto' }) {
+export function constGroups(data, degraded = false, range = {}) {
   const groups = new Map();
   for (const s of constTableSongs(data, range, degraded).songs) {
     const lv = typeof s.level === 'number' && s.level > 0 ? s.level : null;
@@ -1658,7 +1651,7 @@ function drawPlateView(ctx, W, H, dataByGame, view, { nameOverride, sigStates })
 export async function renderCard(canvas, dataByGame, opts = {}) {
   STAR_STYLE = opts.starStyle ?? 'max';
   JACKETS = opts.jackets ?? null;
-  const range = opts.constRange ?? { mode: 'auto' };
+  const range = opts.constRange ?? {};
   const layout = opts.layout ?? 'summary';
   const showBest = opts.showBest ?? true;
   const bestCount = opts.bestCount ?? 5;

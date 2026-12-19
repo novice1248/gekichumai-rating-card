@@ -82,20 +82,29 @@ async function idbSaveJackets(items) {
   }
 }
 
-// 定数表の範囲（auto＝対象曲まわり / custom＝指定した定数の範囲）。端末に覚えておく
+// 定数表の範囲。端末に覚えておく。未設定なら、データが来た時点で対象曲から初期値を決める
 const RANGE_KEY = 'grc-const-range';
 function loadRange() {
   try {
     const r = JSON.parse(localStorage.getItem(RANGE_KEY) ?? 'null');
-    if (r && (r.mode === 'auto' || r.mode === 'custom')) return r;
-  } catch { /* 既定に戻す */ }
-  return { mode: 'auto', min: 14.0, max: 15.0 };
+    if (r && (Number.isFinite(r.min) || Number.isFinite(r.max))) return r;
+  } catch { /* 未設定として扱う */ }
+  return null;
 }
 function currentRange() {
-  const mode = document.getElementById('range-mode').value;
   const min = parseFloat(document.getElementById('range-min').value);
   const max = parseFloat(document.getElementById('range-max').value);
-  return { mode, min: Number.isFinite(min) ? min : null, max: Number.isFinite(max) ? max : null };
+  return { min: Number.isFinite(min) ? min : null, max: Number.isFinite(max) ? max : null };
+}
+/** 範囲が未設定なら、対象曲の定数（最低の整数部〜最高）を初期値にする */
+function initRangeFromData() {
+  if (loadRange()) return;
+  const consts = Object.values(state).filter(Boolean)
+    .flatMap((d) => [...(d.best ?? []), ...(d.recent ?? [])])
+    .filter((s) => s.isConstant && typeof s.level === 'number').map((s) => s.level);
+  if (!consts.length) return;
+  document.getElementById('range-min').value = Math.floor(Math.min(...consts)).toFixed(1);
+  document.getElementById('range-max').value = Math.max(...consts).toFixed(1);
 }
 
 // プレートの母数に使う定数DB（全譜面・収録バージョン付き）。24時間キャッシュ
@@ -278,15 +287,12 @@ document.getElementById('mock-toggle').addEventListener('change', rerender);
 function syncLayoutControls(layout) {
   document.getElementById('range-controls').hidden = layout !== 'const';
   document.getElementById('plate-controls').hidden = layout !== 'plate';
-  const custom = document.getElementById('range-mode').value === 'custom';
-  document.getElementById('range-custom').hidden = !custom;
 }
 {
   const r = loadRange();
-  document.getElementById('range-mode').value = r.mode;
-  if (r.min != null) document.getElementById('range-min').value = r.min;
-  if (r.max != null) document.getElementById('range-max').value = r.max;
-  for (const id of ['range-mode', 'range-min', 'range-max']) {
+  if (r?.min != null) document.getElementById('range-min').value = r.min;
+  if (r?.max != null) document.getElementById('range-max').value = r.max;
+  for (const id of ['range-min', 'range-max']) {
     document.getElementById(id).addEventListener('change', () => {
       localStorage.setItem(RANGE_KEY, JSON.stringify(currentRange()));
       rerender();
@@ -330,6 +336,7 @@ document.getElementById('file-input').addEventListener('change', async (e) => {
     }
   }
   e.target.value = '';
+  initRangeFromData();
   rerender();
 });
 
@@ -516,6 +523,7 @@ window.addEventListener('message', (e) => {
   }
   state[result.data.game] = result.data;
   sigStates[result.data.game] = verifySignature(result.data);
+  initRangeFromData();
   idbSave(result.data.game, result.data).then(() => {
     notifyAndReloadPeers(result.data.game);
     // 送信元（NETページのオーバーレイ）に完了を返す
@@ -563,5 +571,6 @@ if (location.search.includes('receive=1')) {
     restored = true;
   }
   if (restored) console.log('前回のデータを復元しました');
+  initRangeFromData();
   rerender();
 })();
