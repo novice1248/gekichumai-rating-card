@@ -282,10 +282,11 @@
       new Promise((res) => {
         const f = document.createElement('iframe');
         f.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;';
+        // 全曲の一覧は1500行超で、実機ではHTMLが届くまで30秒以上かかる
         const timer = setTimeout(() => {
           f.remove();
           res(0);
-        }, 20000);
+        }, 90000);
         f.onload = () => {
           clearTimeout(timer);
           let n = 0;
@@ -336,7 +337,7 @@
       });
 
     for (const dno of [...need].sort()) {
-      window.__grcProgress?.(`スコア一覧を読み込み中… 難易度${dno + 1}`);
+      window.__grcProgress?.(`スコア一覧を読み込み中… 難易度${dno + 1}/5（1ページ30秒ほどかかります）`);
       const n = await readFrame(
         `${location.origin}/maimai-mobile/record/musicGenre/search/?genre=99&diff=${dno}`, dno);
       console.log(`[maimai] 難易度${dno}: マーク${n}件`);
