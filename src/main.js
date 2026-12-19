@@ -76,12 +76,18 @@ const jackets = new Map();
 // 保管庫を空にしたらIDも作り直す（作り直さないと、消した分が二度と送られてこない）
 const STORE_ID_KEY = 'grc-jacket-store-id';
 function jacketStoreId(reset = false) {
-  let id = reset ? null : localStorage.getItem(STORE_ID_KEY);
-  if (!id) {
-    id = crypto.randomUUID();
-    localStorage.setItem(STORE_ID_KEY, id);
+  try {
+    let id = reset ? null : localStorage.getItem(STORE_ID_KEY);
+    if (!id) {
+      id = crypto.randomUUID();
+      localStorage.setItem(STORE_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    // 覚えておけないなら送信済みの記録を使わせない（毎回送ってもらう）。
+    // ここで投げると起動時のデータ復元・描画まで止まる
+    return null;
   }
-  return id;
 }
 let jacketsLoaded = null;
 async function idbLoadJackets() {
@@ -299,6 +305,11 @@ async function rerender() {
       ? `読み込み済み: ${loaded.join(', ')}`
       : 'データ未読み込み（下の「初回セットアップ」からブックマークレットを登録して、各NETサイトで実行してください）';
   showRatingDiff(mockOn);
+  if (layout === 'const') {
+    const cut = Object.values(mockOn ? {} : state).filter(Boolean)
+      .reduce((n, d) => n + constTableSongs(d, currentRange()).truncated, 0);
+    if (cut) statusEl.textContent += `（範囲内の${cut}譜面は上限を超えたため省略。範囲を狭めると全部出ます）`;
+  }
   if (!mockOn && layout === 'const') {
     const miss = missingJacketIds(state.maimai).length;
     if (miss) statusEl.textContent += `（この範囲のジャケット${miss}枚は未取得。次に全曲取得したときに埋まります）`;
@@ -369,6 +380,7 @@ document.getElementById('file-input').addEventListener('change', async (e) => {
   for (const file of e.target.files) {
     try {
       const parsed = JSON.parse(await file.text());
+      const incoming = takeJackets(parsed);
       const result = validateGameData(parsed);
       if (!result.ok) {
         alert(`${file.name}: ${result.error}`);
@@ -376,7 +388,12 @@ document.getElementById('file-input').addEventListener('change', async (e) => {
       }
       state[result.data.game] = result.data;
       sigStates[result.data.game] = verifySignature(result.data);
-      idbSave(result.data.game, result.data).then(() => notifyAndReloadPeers(result.data.game)); // 保存後はJSONファイルを消してOK
+      for (const [id, du] of incoming) jackets.set(id, du);
+      Promise.all([
+        idbSave(result.data.game, result.data),
+        incoming.length ? idbSaveJackets(incoming) : null,
+      ]).then(() => notifyAndReloadPeers(result.data.game)) // 保存後はJSONファイルを消してOK
+        .catch((err) => { statusEl.textContent = `保存に失敗しました: ${err?.message ?? err}`; });
     } catch (err) {
       alert(`${file.name}: JSONの読み込みに失敗しました (${err.message})`);
     }

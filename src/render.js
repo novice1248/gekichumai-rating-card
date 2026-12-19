@@ -1359,8 +1359,11 @@ export function constGroups(data, degraded = false, range = {}) {
   return out;
 }
 
+// 上限で切った譜面があるときの注記の高さ（表が範囲を網羅していると誤解させない）
+const CT_NOTE_H = 30;
 function ctSectionHeight(d, W, degraded, range) {
-  return 86 + ctLayout(d, W, degraded, range).height + 4;
+  const cut = constTableSongs(d, range, degraded).truncated;
+  return 86 + ctLayout(d, W, degraded, range).height + 4 + (cut ? CT_NOTE_H : 0);
 }
 
 function isDegraded(sigState) {
@@ -1415,6 +1418,13 @@ async function drawConstSection(ctx, W, y, game, data, sigState, range) {
   for (const it of items) {
     if (it.kind === 'label') drawConstLabel(ctx, ox + it.x, oy + it.y, CT_LABEL_W, tileW, it.label, meta.themeColor);
     else await drawConstTile(ctx, ox + it.x, oy + it.y, tileW, game, meta, it.song);
+  }
+  const cut = constTableSongs(data, range, degraded).truncated;
+  if (cut) {
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.font = `600 14px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(`ほか${cut}譜面は省略（定数の低い順。範囲を狭めると表示されます）`, ox, y + secH - 14);
   }
   return y + secH;
 }
