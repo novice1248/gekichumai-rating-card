@@ -431,39 +431,40 @@
   // 取得はこのページが前面にいるうちに済ませる。ツールを開いた後はこのページが
   // 背景に回り、スマホではタイマーごと止まるため、後から取りに行く方式は使えない
   console.log('[maimai] ジャケット取得中…');
-  const toDataUrl = async (url) => {
+  // 全曲取得分のジャケットは縮小してJPEGにする。原寸PNG（190px・約58KB）のまま
+  // 全曲分（1000枚超）を送ると1回の送信が約90MBになりスマホで落ちるが、定数表の
+  // タイルは約160pxなので160pxのJPEG（約13KB）で見た目は変わらない
+  const toSmallJpeg = async (url) => {
     const res = await fetch(url);
     if (!res.ok) return null;
-    const blob = await res.blob();
-    return new Promise((ok, ng) => {
-      const fr = new FileReader();
-      fr.onload = () => ok(fr.result);
-      fr.onerror = ng;
-      fr.readAsDataURL(blob);
-    });
+    const bmp = await createImageBitmap(await res.blob());
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 160;
+    cv.getContext('2d').drawImage(bmp, 0, 0, 160, 160);
+    bmp.close?.();
+    return cv.toDataURL('image/jpeg', 0.85);
   };
-  // 全曲取得分は jacketId ごとに1枚。ツールへ送信済みのものは送らない。
-  // 1回の上限を設け、定数の高い譜面から優先する（残りは次回）
+  // jacketId ごとに1枚。ツールへ送信済みのものは送らず、未送信分は1回で全部取る。
+  // 同時3本（通常のページ表示よりも少ない）で取りに行く
   const jackets = {};
   if (extra.length) {
     const sent = window.__grcJacketSent?.load('maimai') ?? new Set();
-    const ids = [];
-    for (const s of extra) {
-      if (s.jacketId && !sent.has(s.jacketId) && !ids.includes(s.jacketId)) ids.push(s.jacketId);
-    }
-    const LIMIT = 200;
-    const pick = ids.slice(0, LIMIT);
-    for (let i = 0; i < pick.length; i++) {
-      window.__grcProgress?.(`ジャケット取得中（全曲分）… ${i + 1}/${pick.length}` +
-        (ids.length > LIMIT ? `（残り${ids.length - LIMIT}枚は次回）` : ''));
-      try {
-        const du = await toDataUrl(`${location.origin}/maimai-mobile/img/Music/${pick[i]}.png`);
-        if (du) jackets[pick[i]] = du;
-      } catch (e) {
-        console.warn('[maimai] ジャケット失敗:', pick[i], e.message);
+    const ids = [...new Set(extra.map((s) => s.jacketId).filter((id) => id && !sent.has(id)))];
+    let done = 0;
+    let next = 0;
+    const worker = async () => {
+      while (next < ids.length) {
+        const id = ids[next++];
+        try {
+          const du = await toSmallJpeg(`${location.origin}/maimai-mobile/img/Music/${id}.png`);
+          if (du) jackets[id] = du;
+        } catch (e) {
+          console.warn('[maimai] ジャケット失敗:', id, e.message);
+        }
+        window.__grcProgress?.(`ジャケット取得中（全曲分）… ${++done}/${ids.length}`);
       }
-      await sleep(150);
-    }
+    };
+    await Promise.all([worker(), worker(), worker()]);
     console.log(`[maimai] 全曲分ジャケット: ${Object.keys(jackets).length}枚 / 未送信${ids.length}枚`);
   }
   {
