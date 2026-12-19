@@ -1,11 +1,11 @@
-// CHUNITHM-NET 用データ取得スクリプト v0.2
+// CHUNITHM-NET 用データ取得スクリプト v0.2.1
 // 使い方: https://new.chunithm-net.com/ にログインした状態で、どのページからでも
 // DevToolsコンソールに全文貼り付けて実行（チュウニズムはfetchが通ることを確認済み）。
 // レーティングは画像数字なのでファイル名から復元する。
 // 譜面定数・ジャケットは楽曲情報API（reiwa.f5.si、非営利可）で補完。
 
 (async () => {
-  const VERSION = '0.2.0';
+  const VERSION = '0.2.1';
   const BASE = `${location.origin}/chuni-mobile/html/mobile`;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // 定数DBは24時間localStorageキャッシュ（reiwa.f5.si の「過度なリクエスト禁止」への配慮）
@@ -51,8 +51,15 @@
 
   // ---- ベスト枠30・新曲枠20 ----
   const DIFF_BY_INPUT = { 0: 'BASIC', 1: 'ADVANCED', 2: 'EXPERT', 3: 'MASTER', 4: 'ULTIMA' };
-  const parseList = (doc) =>
-    [...doc.querySelectorAll('.musiclist_box')].map((b) => ({
+  // Mate PLUS（2026-12-10）以降、候補曲（最大10譜面）が各対象曲ページの対象曲の
+  // 下に並ぶようになった（以前は別ページ）。候補曲は枠が埋まっているときしか
+  // 出ないので、ページ先頭から枠の譜面数ぶんだけを対象曲として読む。
+  const parseList = (doc, limit, label) => {
+    const boxes = [...doc.querySelectorAll('.musiclist_box')];
+    if (boxes.length > limit) {
+      console.log(`[chunithm] ${label}: ${boxes.length}譜面中、先頭${limit}譜面を対象曲として読みます（残り${boxes.length - limit}譜面は候補曲として除外）`);
+    }
+    return boxes.slice(0, limit).map((b) => ({
       title: b.querySelector('.music_title')?.textContent.trim() ?? '',
       difficulty:
         DIFF_BY_INPUT[b.querySelector('input[name="diff"]')?.value] ??
@@ -68,10 +75,11 @@
       _genre: b.querySelector('input[name="genre"]')?.value ?? '99',
       _token: b.querySelector('input[name="token"]')?.value ?? null,
     }));
+  };
 
   console.log('[chunithm] ベスト枠取得中…');
   window.__grcProgress?.('ベスト枠を取得中…');
-  const best = parseList(await fetchDoc(`${BASE}/home/playerData/ratingDetailBest/`));
+  const best = parseList(await fetchDoc(`${BASE}/home/playerData/ratingDetailBest/`), 30, 'ベスト枠');
   if (best.length === 0) {
     alert('ベスト枠を取得できませんでした。\nCHUNITHM-NETのスタンダードコース（有料）未加入か、ログインが切れている可能性があります');
     return;
@@ -81,7 +89,7 @@
   window.__grcProgress?.('新曲枠を取得中…');
   let recent = [];
   try {
-    recent = parseList(await fetchDoc(`${BASE}/home/playerData/ratingDetailRecent/`));
+    recent = parseList(await fetchDoc(`${BASE}/home/playerData/ratingDetailRecent/`), 20, '新曲枠');
   } catch (e) {
     console.warn('[chunithm] 新曲枠取得失敗:', e.message);
   }

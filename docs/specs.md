@@ -21,6 +21,9 @@
   / https://wikiwiki.jp/chunithmwiki/ゲームシステム1 （スコアランク）
   / https://github.com/AkashiSN/CHUNITHM-Rate-Calculator-PHP （S未満の帯）
 - ベスト枠ページ: `/chuni-mobile/html/mobile/home/playerData/ratingDetailBest/`
+- Mate PLUS（2026-12-10）以降、候補曲（最大10譜面）がベスト枠・新曲枠の各ページの
+  対象曲の下に並ぶ。取得時はページ先頭から30／20譜面だけを対象曲として読む
+  （出典: https://wikiwiki.jp/chunithmwiki/CHUNITHM%20Mate%20PLUS情報まとめ ）
 
 ## オンゲキ（Re:Fresh新体系）
 
