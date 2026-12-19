@@ -1309,8 +1309,10 @@ export function constTableSongs(data, range = {}, degraded = false) {
   const targets = [...(data.best ?? []), ...(data.recent ?? [])];
   const extra = degraded ? [] : (data.extra ?? []);
   const lv = (s) => (typeof s.level === 'number' ? s.level : 0);
-  const lo = Number.isFinite(range?.min) ? range.min : -Infinity;
-  const hi = Number.isFinite(range?.max) ? range.max : Infinity;
+  // 検証NGのデータは定数を整数Lvに落として見せる方針なので、小数の定数で絞ると
+  // 範囲を動かして定数を逆算できてしまう。範囲は無視して対象曲を全部出す
+  const lo = !degraded && Number.isFinite(range?.min) ? range.min : -Infinity;
+  const hi = !degraded && Number.isFinite(range?.max) ? range.max : Infinity;
   const picked = [...targets, ...extra].filter((s) => lv(s) >= lo - 1e-9 && lv(s) <= hi + 1e-9);
   // 同じ譜面（曲名・難易度・STD/DX）が重なったらスコアの高い方を残す
   const seen = new Map();
@@ -1681,7 +1683,8 @@ export async function renderCard(canvas, dataByGame, opts = {}) {
       : layout === 'plate' ? plateViewHeight(opts.plateView ?? { rows: [], message: 'データがありません' })
         : SUMMARY_H;
   // キャンバスの1辺の上限（約32,000px）を超えないよう、縦に長いときは解像度を下げる
-  const dpr = Math.min(H > 2200 ? 1.5 : 2, 30000 / H);
+  // iOS Safari のcanvasは面積（約16.7M px）が上限で、超えると何も描かれない
+  const dpr = Math.min(H > 2200 ? 1.5 : 2, 30000 / H, Math.sqrt(16_000_000 / (W * H)));
   canvas.width = W * dpr;
   canvas.height = Math.round(H * dpr);
   canvas.style.width = '100%';

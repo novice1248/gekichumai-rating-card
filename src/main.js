@@ -10,18 +10,37 @@ const sigStates = { maimai: null, chunithm: null, ongeki: null };
 
 // ---- IndexedDBへの自動保存（JSONファイルを取っておかなくて済むように） ----
 const DB_NAME = 'gekichumai-rating-card';
-// v2: 全曲取得の譜面のジャケットを jacketId → data URL で貯める jackets ストアを追加
+// v2: 全曲取得の譜面のジャケットを jacketId → data URL で貯める jackets ストアを追加。
+// 接続は1本を使い回し、別タブが新しい版を開こうとしたら閉じて道を譲る
+// （譲らないと、更新前から開いていたタブがv2への更新を止め続ける）
+let dbPromise = null;
 function idbOpen() {
-  return new Promise((ok, ng) => {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((ok, ng) => {
     const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('games')) db.createObjectStore('games');
       if (!db.objectStoreNames.contains('jackets')) db.createObjectStore('jackets');
     };
-    req.onsuccess = () => ok(req.result);
-    req.onerror = () => ng(req.error);
+    req.onblocked = () => {
+      document.getElementById('status').textContent =
+        'データ保存の更新待ちです。このツールを開いている他のタブを閉じてください';
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      ok(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      ng(req.error);
+    };
   });
+  return dbPromise;
 }
 async function idbSave(game, data) {
   try {
@@ -53,6 +72,18 @@ async function idbLoadAll() {
   }
 }
 const jackets = new Map();
+// ジャケット保管庫のID。NET側は「このIDの保管庫に送信済み」を記録して重複送信を省くので、
+// 保管庫を空にしたらIDも作り直す（作り直さないと、消した分が二度と送られてこない）
+const STORE_ID_KEY = 'grc-jacket-store-id';
+function jacketStoreId(reset = false) {
+  let id = reset ? null : localStorage.getItem(STORE_ID_KEY);
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem(STORE_ID_KEY, id);
+  }
+  return id;
+}
+let jacketsLoaded = null;
 async function idbLoadJackets() {
   try {
     const db = await idbOpen();
@@ -68,6 +99,15 @@ async function idbLoadJackets() {
     });
   } catch { /* 読めなければ仮ジャケットで描くだけ */ }
 }
+/** 受信データ同梱のジャケット（{id: dataURL}）を検証して取り出す。
+ *  data:image のみ受け付ける（外部URLの注入で描画時に外へリクエストが飛ぶのを防ぐ） */
+function takeJackets(payload) {
+  const raw = payload?.jackets;
+  if (payload) delete payload.jackets; // 曲データ側には残さない（ストアを分ける）
+  if (!raw || typeof raw !== 'object') return [];
+  return Object.entries(raw).filter(([id, du]) =>
+    /^[0-9a-f]{6,40}$/i.test(id) && typeof du === 'string' && du.startsWith('data:image/'));
+}
 async function idbSaveJackets(items) {
   try {
     const db = await idbOpen();
@@ -79,6 +119,8 @@ async function idbSaveJackets(items) {
     });
   } catch (e) {
     console.warn('ジャケット保存失敗:', e);
+    // 呼び出し側が「保存した」とNETへ返さないよう、失敗は伝える
+    throw e;
   }
 }
 
@@ -184,6 +226,7 @@ async function notifyAndReloadPeers(game) {
 }
 bc?.addEventListener('message', async (e) => {
   if (e.data?.type !== 'updated') return;
+  await idbLoadJackets();
   const saved = await idbLoadAll();
   for (const [g, d] of Object.entries(saved)) {
     if (!d) continue;
@@ -229,7 +272,8 @@ async function rerender() {
   const layout = document.getElementById('layout').value;
   syncLayoutControls(layout);
   try {
-    const plateView = layout === 'plate' ? await buildPlateView(mockOn) : null;
+    const plateView = layout === 'plate' && currentOpts().games.maimai
+      ? await buildPlateView(mockOn) : null;
     if (mockOn) {
       await renderCard(canvas, structuredClone(MOCK_DATA), {
         ...currentOpts(),
@@ -290,8 +334,10 @@ function syncLayoutControls(layout) {
 }
 {
   const r = loadRange();
-  if (r?.min != null) document.getElementById('range-min').value = r.min;
-  if (r?.max != null) document.getElementById('range-max').value = r.max;
+  if (r) {
+    document.getElementById('range-min').value = r.min ?? '';
+    document.getElementById('range-max').value = r.max ?? '';
+  }
   for (const id of ['range-min', 'range-max']) {
     document.getElementById(id).addEventListener('change', () => {
       localStorage.setItem(RANGE_KEY, JSON.stringify(currentRange()));
@@ -312,7 +358,7 @@ function syncLayoutControls(layout) {
 
 /** 今の定数表の範囲で表示する全曲取得譜面のうち、ジャケットをまだ持っていないID */
 function missingJacketIds(data) {
-  if (!data?.extra) return [];
+  if (!data?.extra || sigStates.maimai === 'invalid' || sigStates.maimai === 'missing') return [];
   const { songs } = constTableSongs(data, currentRange());
   const ids = new Set();
   for (const s of songs) if (s.jacketId && !s.jacketUrl && !jackets.has(s.jacketId)) ids.add(s.jacketId);
@@ -481,68 +527,58 @@ const isAllowedOrigin = (origin) => {
   }
 };
 // NET側は受信準備の合図（grc-ready）に毎回データを送り返してくるので、同じ取得の
-// 2回目以降は保存済みとして扱い、ジャケットの要求も1回だけにする
-const handled = new Set();
+// 2回目以降は保存済みとして扱う（同じ送信の再送で二重に保存しない）
+// 受信済みの送信 → その保存処理。同じ送信の再送には、保存が終わってから同じ応答を返す
+// （保存中に先に grc-saved を返すと、NET側が grc-store を受け取る前に聞くのをやめる）
+const handled = new Map();
+function replySaved(source, origin) {
+  try {
+    source?.postMessage({ type: 'grc-store', storeId: jacketStoreId() }, origin);
+    source?.postMessage('grc-saved', origin);
+  } catch { /* 返せなくても保存は済んでいる */ }
+}
 const isAutoTab = () => location.search.includes('auto=1') && window.opener;
 function closeIfAuto() {
   if (!isAutoTab()) return;
   statusEl.textContent = '保存しました。このタブは自動で閉じます';
   setTimeout(() => window.close(), 700);
 }
-let jacketTimer = null;
-window.addEventListener('message', (e) => {
+window.addEventListener('message', async (e) => {
   if (!isAllowedOrigin(e.origin)) return;
-  if (e.data?.type === 'grc-jackets' && Array.isArray(e.data.items)) {
-    // data:image のみ受け付ける（外部URLの注入で描画時に外へリクエストが飛ぶのを防ぐ）
-    const ok = e.data.items.filter((it) => Array.isArray(it) && typeof it[0] === 'string' &&
-      /^[0-9a-f]{6,40}$/i.test(it[0]) && typeof it[1] === 'string' && it[1].startsWith('data:image/'));
-    for (const [id, du] of ok) jackets.set(id, du);
-    idbSaveJackets(ok);
-    statusEl.textContent = `ジャケットを受信中…（${jackets.size}枚保存済み）`;
-    clearTimeout(jacketTimer);
-    jacketTimer = setTimeout(rerender, 1500);
-    return;
-  }
-  if (e.data?.type === 'grc-jackets-done') {
-    clearTimeout(jacketTimer);
-    rerender();
-    closeIfAuto();
-    return;
-  }
   if (e.data?.type !== 'grc-data') return;
   const hkey = `${e.data.payload?.game}|${e.data.payload?.fetchedAt}`;
   if (handled.has(hkey)) {
-    try {
-      e.source?.postMessage('grc-saved', e.origin);
-    } catch { /* 返せなくても保存は済んでいる */ }
+    handled.get(hkey).then((ok) => ok && replySaved(e.source, e.origin));
     return;
   }
-  handled.add(hkey);
+  let settle;
+  handled.set(hkey, new Promise((r) => { settle = r; }));
+  const incomingJackets = takeJackets(e.data.payload);
   const result = validateGameData(e.data.payload);
   if (!result.ok) {
     statusEl.textContent = `受信データが不正です: ${result.error}`;
+    settle(false);
     return;
   }
   state[result.data.game] = result.data;
   sigStates[result.data.game] = verifySignature(result.data);
   initRangeFromData();
-  idbSave(result.data.game, result.data).then(() => {
+  for (const [id, du] of incomingJackets) jackets.set(id, du);
+  // ジャケットの保存まで済んでから「保存した」と返す。NET側はこれを見て
+  // 送信済みとして記録するので、先に返すと保存に失敗した分が二度と届かない
+  Promise.all([
+    idbSave(result.data.game, result.data),
+    jacketsLoaded,
+    incomingJackets.length ? idbSaveJackets(incomingJackets) : null,
+  ]).then(() => {
+    settle(true);
     notifyAndReloadPeers(result.data.game);
-    // 送信元（NETページのオーバーレイ）に完了を返す
-    try {
-      e.source?.postMessage('grc-saved', e.origin);
-    } catch { /* 返せなくても保存は済んでいる */ }
-    // 全曲取得なら、持っていないジャケットを要求する（届き終わるまでタブは閉じない）
-    if (result.data.extra) {
-      const ids = missingJacketIds(result.data);
-      try {
-        e.source?.postMessage({ type: 'grc-need-jackets', ids }, e.origin);
-      } catch { /* 送れなければ次回の取得で要求する */ }
-      if (ids.length) statusEl.textContent = `ジャケット${ids.length}枚を要求しました…`;
-      return;
-    }
+    replySaved(e.source, e.origin);
     // 自動送信で開かれたタブは、保存を終えたら自分で閉じてタブを残さない
     closeIfAuto();
+  }).catch((err) => {
+    settle(false);
+    statusEl.textContent = `保存に失敗しました: ${err?.message ?? err}`;
   });
   rerender();
 });
@@ -563,7 +599,10 @@ if (location.search.includes('receive=1')) {
 
 // 起動時: 前回読み込んだデータを自動復元（JSONファイルを取っておく必要はない）
 (async () => {
-  await idbLoadJackets();
+  jacketsLoaded = idbLoadJackets();
+  await jacketsLoaded;
+  // 保管庫が空なら（ブラウザに消された等）IDを作り直し、NET側に全部送り直させる
+  if (jackets.size === 0) jacketStoreId(true);
   const saved = await idbLoadAll();
   let restored = false;
   for (const [g, d] of Object.entries(saved)) {

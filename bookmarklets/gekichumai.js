@@ -62,37 +62,20 @@
     });
     ovBox.append(...btns);
   });
-  window.__grcSendJackets = async (ids, target, progress) => {
-    const urlOf = window.__grcJacketUrl;
-    const all = Array.isArray(ids) ? ids.filter((id) => typeof id === "string" && /^[0-9a-f]{6,40}$/i.test(id)) : [];
-    const list = urlOf ? all.slice(0, 300) : [];
-    let batch = [];
-    let got = 0;
-    for (let i = 0; i < list.length; i++) {
-      progress(`ジャケット取得中… ${i + 1}/${list.length}（このページは開いたままにしてください）`);
+  window.__grcJacketSent = {
+    key: (game) => "grc-jackets-sent:" + game,
+    load(game) {
       try {
-        const res = await fetch(urlOf(list[i]));
-        if (res.ok) {
-          const blob = await res.blob();
-          const du = await new Promise((ok, ng) => {
-            const fr = new FileReader();
-            fr.onload = () => ok(fr.result);
-            fr.onerror = ng;
-            fr.readAsDataURL(blob);
-          });
-          batch.push([list[i], du]);
-          got++;
-        }
-      } catch { /* 取れなかった分は次回また要求される */ }
-      if (batch.length >= 20) {
-        target.postMessage({ type: "grc-jackets", items: batch }, TOOL_ORIGIN);
-        batch = [];
-      }
-      await new Promise((r) => setTimeout(r, 150));
-    }
-    if (batch.length) target.postMessage({ type: "grc-jackets", items: batch }, TOOL_ORIGIN);
-    target.postMessage({ type: "grc-jackets-done", rest: all.length - list.length }, TOOL_ORIGIN);
-    return { got, rest: all.length - list.length };
+        const o = JSON.parse(localStorage.getItem(this.key(game)) ?? "null");
+        return new Set(o?.ids ?? []);
+      } catch { return new Set(); }
+    },
+    storeId(game) {
+      try { return JSON.parse(localStorage.getItem(this.key(game)) ?? "null")?.store ?? null; } catch { return null; }
+    },
+    save(game, store, ids) {
+      try { localStorage.setItem(this.key(game), JSON.stringify({ store, ids: [...ids] })); } catch {}
+    },
   };
   window.__grcSend = (out) => {
     if (!TOOL_ORIGIN || TOOL_ORIGIN.includes(location.host)) return false;
@@ -117,22 +100,22 @@
     const startSend = (auto) => {
       const w = window.open(`${TOOL_ORIGIN}/?receive=1${auto ? "&auto=1" : ""}`, "grc-tool");
       if (!w) return false;
-      // ジャケット要求が後から来るので、保存後もリスナーは残す（ready の再送には応じない）
       let saved = false;
-      let jacketsStarted = false;
+      let toolStore = null;
       const onMsg = (e) => {
         if (e.origin !== TOOL_ORIGIN) return;
         if (e.data === "grc-ready" && !saved) w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);
-        if (e.data?.type === "grc-need-jackets" && !jacketsStarted) {
-          jacketsStarted = true;
-          window.__grcSendJackets(e.data.ids, e.source, (t) => { msg.textContent = t; }).then(({ got, rest }) => {
-            window.removeEventListener("message", onMsg);
-            msg.textContent = `カードに反映されました（ジャケット${got}枚を追加` + (rest > 0 ? `・残り${rest}枚は次回）` : "）");
-          });
-        }
+        // ツールのジャケット保管庫ID（保存の直前に届く）
+        if (e.data?.type === "grc-store") toolStore = e.data.storeId ?? null;
         if (e.data === "grc-saved" && !saved) {
           saved = true;
-          if (!out.extra) window.removeEventListener("message", onMsg);
+          window.removeEventListener("message", onMsg);
+          if (toolStore && window.__grcJacketSent) {
+            const S = window.__grcJacketSent;
+            const ids = S.storeId(out.game) === toolStore ? S.load(out.game) : new Set();
+            Object.keys(out.jackets ?? {}).forEach((id) => ids.add(id));
+            S.save(out.game, toolStore, ids);
+          }
           msg.textContent = "カードに反映されました";
           btn.textContent = "カードを見る";
           btn.onclick = () => window.open(TOOL_ORIGIN, "grc-tool");
@@ -247,6 +230,8 @@
     return Math.floor(c * (ach / 100) * factor);
   };
   let constMap = null;
+  let constMapNorm = null;
+  const normTitleDb = (s) => (s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
   try {
     console.log('[maimai] 譜面定数DB取得中…');
     window.__grcProgress?.('譜面定数DBを取得中…');
@@ -254,6 +239,9 @@
     const map = new Map();
     for (const r of db) map.set(`${r.title}|${d3(r.diff)}|${r.is_dx ? 1 : 0}`, r);
     constMap = map;
+    // 一覧側とDB側で全角半角・大小だけ違う曲名を拾うための引き先
+    constMapNorm = new Map();
+    for (const r of db) constMapNorm.set(`${normTitleDb(r.title)}|${d3(r.diff)}|${r.is_dx ? 1 : 0}`, r);
     for (const list of Object.values(buckets)) {
       for (const s of list) {
         const r = map.get(`${s.title}|${d3(s.difficulty)}|${s._dx ? 1 : 0}`);
@@ -282,6 +270,7 @@
   // 難易度別スコア一覧をこのページに居たまま読み込んで拾う。
   const DIFF_NO = { BASIC: 0, ADVANCED: 1, EXPERT: 2, MASTER: 3, 'Re:MASTER': 4 };
   const allRows = []; // 全曲取得用: スコア一覧の各行
+  const okDiffs = new Set(); // 一覧を読めた難易度（エラーページ・時間切れは含めない）
   {
     const need = new Set([...buckets.new, ...buckets.best].map((s) => DIFF_NO[s.difficulty]));
     // プレート判定にBASICから要るので、全曲取得では全難易度を読む
@@ -302,6 +291,7 @@
           let n = 0;
           try {
             const doc = f.contentDocument;
+            if (!f.contentWindow.location.pathname.includes('/error')) okDiffs.add(pageDiff);
             for (const nameEl of doc.querySelectorAll('.music_name_block')) {
               const row = nameEl.closest('form') ?? nameEl.parentElement;
               if (!row) continue;
@@ -384,10 +374,18 @@
 
   // ---- 全曲取得: 対象曲以外のプレイ済み譜面 ----
   // 範囲は絞らず全部送る（文字データだけなので軽い）。表示範囲はツール側で選ぶ。
-  // ジャケットは重いので同梱せず jacketId だけ付け、送信後にツールが持っていない分を
-  // 要求してくる（→ window.__grcJacketUrl と統合版の __grcSend）
+  // ジャケットは各譜面に同梱せず jacketId だけ付け、画像は out.jackets にまとめる
+  // （ツールへ送信済みの分は送らない → 統合版の __grcJacketSent）
   const extra = [];
-  if (wantAll && constMap) {
+  // 一覧が1行も読めない／定数DBが無いときは全曲取得を失敗扱いにする
+  // （空のextraを送ると、プレート進捗が全譜面を未プレイとして数えてしまう）
+  // 1難易度でも欠けると、その難易度の達成済み譜面がプレート進捗で未プレイに数えられる
+  const allOk = wantAll && !!constMap && allRows.length > 0 && [0, 1, 2, 3, 4].every((d) => okDiffs.has(d));
+  if (wantAll && !allOk) {
+    console.warn('[maimai] 全曲取得に失敗（一覧またはDBが読めず）。対象曲のみ送ります');
+    window.__grcProgress?.('全曲取得に失敗しました。対象曲のみ送ります');
+  }
+  if (allOk) {
     const DIFF_NAME = ['BASIC', 'ADVANCED', 'EXPERT', 'MASTER', 'Re:MASTER'];
     const targets = [...buckets.new, ...buckets.best];
     const inTarget = new Set(targets.map((s) => `${normTitle(s.title)}|${DIFF_NO[s.difficulty]}|${s._dx ? 1 : 0}`));
@@ -397,7 +395,8 @@
       const k = `${normTitle(r.title)}|${r.diffNo}|${r.dx}`;
       if (inTarget.has(k) || seen.has(k)) continue;
       seen.add(k);
-      const d = constMap.get(`${r.title}|${d3(DIFF_NAME[r.diffNo])}|${r.dx}`);
+      const d = constMap.get(`${r.title}|${d3(DIFF_NAME[r.diffNo])}|${r.dx}`) ??
+        constMapNorm.get(`${normTitle(r.title)}|${d3(DIFF_NAME[r.diffNo])}|${r.dx}`);
       if (!d || typeof d.const !== 'number') {
         noConst++;
         continue;
@@ -422,11 +421,47 @@
     extra.sort((a, b) => b.level - a.level || b.score - a.score);
     console.log(`[maimai] 全曲: 一覧${allRows.length}行（DX${allRows.filter((r) => r.dx).length}）` +
       ` / 対象外${extra.length}譜面 / 定数DBに無い${noConst}`);
-    window.__grcJacketUrl = (id) => `${location.origin}/maimai-mobile/img/Music/${id}.png`;
   }
 
   // ---- ジャケット（同一オリジンの公式画像→data URL） ----
+  // 取得はこのページが前面にいるうちに済ませる。ツールを開いた後はこのページが
+  // 背景に回り、スマホではタイマーごと止まるため、後から取りに行く方式は使えない
   console.log('[maimai] ジャケット取得中…');
+  const toDataUrl = async (url) => {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return new Promise((ok, ng) => {
+      const fr = new FileReader();
+      fr.onload = () => ok(fr.result);
+      fr.onerror = ng;
+      fr.readAsDataURL(blob);
+    });
+  };
+  // 全曲取得分は jacketId ごとに1枚。ツールへ送信済みのものは送らない。
+  // 1回の上限を設け、定数の高い譜面から優先する（残りは次回）
+  const jackets = {};
+  if (extra.length) {
+    const sent = window.__grcJacketSent?.load('maimai') ?? new Set();
+    const ids = [];
+    for (const s of extra) {
+      if (s.jacketId && !sent.has(s.jacketId) && !ids.includes(s.jacketId)) ids.push(s.jacketId);
+    }
+    const LIMIT = 200;
+    const pick = ids.slice(0, LIMIT);
+    for (let i = 0; i < pick.length; i++) {
+      window.__grcProgress?.(`ジャケット取得中（全曲分）… ${i + 1}/${pick.length}` +
+        (ids.length > LIMIT ? `（残り${ids.length - LIMIT}枚は次回）` : ''));
+      try {
+        const du = await toDataUrl(`${location.origin}/maimai-mobile/img/Music/${pick[i]}.png`);
+        if (du) jackets[pick[i]] = du;
+      } catch (e) {
+        console.warn('[maimai] ジャケット失敗:', pick[i], e.message);
+      }
+      await sleep(150);
+    }
+    console.log(`[maimai] 全曲分ジャケット: ${Object.keys(jackets).length}枚 / 未送信${ids.length}枚`);
+  }
   {
     const jList = [...buckets.new, ...buckets.best].filter((s) => s._img);
     let ji = 0;
@@ -461,7 +496,8 @@
     best: strip(buckets.best),
     recent: strip(buckets.new),
   };
-  if (wantAll) out.extra = strip(extra);
+  if (allOk) out.extra = strip(extra);
+  if (Object.keys(jackets).length) out.jackets = jackets;
 
   // 簡易チェックサム（気休めの抑止。コードを読める人には偽造可能 → docs/specs.md）
   const sigOf = (o) => {
