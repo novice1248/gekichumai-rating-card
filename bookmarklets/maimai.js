@@ -154,7 +154,10 @@
             const doc = f.contentDocument;
             if (!f.contentWindow.location.pathname.includes('/error')) okDiffs.add(pageDiff);
             for (const nameEl of doc.querySelectorAll('.music_name_block')) {
-              const row = nameEl.closest('form') ?? nameEl.parentElement;
+              // DX/STDのアイコン（img.music_kind_icon）はformの外、スコア枠
+              // （div.music_*_score_back）と並んで行のコンテナ直下にあるので、その親まで広げる
+              const row = nameEl.closest('[class*="_score_back"]')?.parentElement ??
+                nameEl.closest('form') ?? nameEl.parentElement;
               if (!row) continue;
               const icons = [...row.querySelectorAll('img')].map((i) => i.getAttribute('src') ?? '');
               icons.forEach((s) => {
