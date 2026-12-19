@@ -442,10 +442,12 @@ window.__card = {
 
 // ブックマークレット登録UI（配布先ではこのページのオリジンからスクリプトを読み込む）
 {
-  // プレビュー配信のURLからコピーすると、そのデプロイに固定されて古い版を
-  // 読み込み続けるため、pages.dev上では常に本番オリジンを指す
+  // デプロイごとのURL（<8桁hex>.<project>.pages.dev）からコピーすると、そのデプロイに
+  // 固定されて古い版を読み込み続けるため本番を指す。ブランチ別のプレビューURLは
+  // 検証用なので、そのURL自身のスクリプトを読む
   const PROD_ORIGIN = 'https://gekichumai-card-3e325b.pages.dev';
-  const origin = location.hostname.endsWith('pages.dev') ? PROD_ORIGIN : location.origin;
+  const isPerDeployUrl = /^[0-9a-f]{8}\.gekichumai-card-3e325b\.pages\.dev$/.test(location.hostname);
+  const origin = isPerDeployUrl ? PROD_ORIGIN : location.origin;
   const loader =
     `javascript:(()=>{const s=document.createElement('script');` +
     `s.src='${origin}/bookmarklets/gekichumai.js?t='+Date.now();` +
