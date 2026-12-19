@@ -575,6 +575,7 @@ window.addEventListener('message', async (e) => {
   if (!result.ok) {
     statusEl.textContent = `受信データが不正です: ${result.error}`;
     settle(false);
+    handled.delete(hkey);
     return;
   }
   state[result.data.game] = result.data;
@@ -595,6 +596,8 @@ window.addEventListener('message', async (e) => {
     closeIfAuto();
   }).catch((err) => {
     settle(false);
+    // 失敗した送信は記録から外し、再送で保存をやり直せるようにする
+    handled.delete(hkey);
     statusEl.textContent = `保存に失敗しました: ${err?.message ?? err}`;
   });
   rerender();

@@ -292,7 +292,10 @@
           let n = 0;
           try {
             const doc = f.contentDocument;
-            if (!f.contentWindow.location.pathname.includes('/error')) okDiffs.add(pageDiff);
+            // 一覧は未プレイ曲も含めて全曲並ぶので、曲名が1件も無ければ別のページ
+            // （エラー・ログイン切れ等）に飛ばされたとみなす
+            const isList = f.contentWindow.location.pathname.includes('/record/musicGenre/search') &&
+              doc.querySelector('.music_name_block');
             for (const nameEl of doc.querySelectorAll('.music_name_block')) {
               // DX/STDのアイコン（img.music_kind_icon）はformの外、スコア枠
               // （div.music_*_score_back）と並んで行のコンテナ直下にあるので、その親まで広げる
@@ -308,7 +311,8 @@
               const dx = icons.some((u) => u.includes('music_dx')) ? 1 : 0;
               const comboMark = has('app') ? 'AP+' : has('ap') ? 'AP'
                 : has('fcp') ? 'FC+' : has('fc') ? 'FC' : null;
-              const syncMark = has('fsdp') ? 'FDX+' : has('fsd') ? 'FDX'
+              // 実機のアイコン名は fdx / fdxp（旧想定の fsd / fsdp も念のため受ける）
+              const syncMark = has('fdxp') || has('fsdp') ? 'FDX+' : has('fdx') || has('fsd') ? 'FDX'
                 : has('fsp') ? 'FS+' : has('fs') ? 'FS' : null;
               const listKey = `${normTitle(nameEl.textContent)}|${pageDiff}`;
               listed.add(listKey);
@@ -329,6 +333,7 @@
                 n++;
               }
             }
+            if (isList) okDiffs.add(pageDiff);
           } catch (e) {
             console.warn('[maimai] iframe読み取り失敗:', e.message);
           }
