@@ -37,6 +37,19 @@
   **AAA以下のしきい値は未確認**（`src/rank.js` で仮置き。表示にのみ影響）
 - 対象曲ページ: `/ongeki-mobile/home/ratingTargetMusic/`（要プレミアムコース）
 
+## maimai プレート（制覇系）
+
+- 出典: https://gamerch.com/maimai/533650 （コレクション一覧(でらっくす) 制覇系）
+- 対象: 真＝maimai〜PLUS、超＝GreeN … 輝＝FiNALE、熊＝でらっくす、華＝でらっくす PLUS、
+  爽/煌＝Splash/PLUS、宙/星＝UNiVERSE/PLUS、祭/祝＝FESTiVAL/PLUS、双/宴＝BUDDiES/PLUS、
+  鏡/彩＝PRiSM/PLUS、丸/廻＝CiRCLE/PLUS（各1バージョンずつ）。BASIC〜MASTER（Re:MASTERは不要）
+- 舞系: FiNALEまでのスタンダード譜面全曲・BASIC〜Re:MASTER
+- 条件: 極=FULL COMBO / 将=SSS / 神=ALL PERFECT / 舞舞=FULL SYNC DX
+- 例外: 真将は存在しない。ジングルベル（STD）は真の対象外。前前前世は制覇系の対象外
+- **未確認**（`src/plates.js` の仮定）: 上位マーク（FC+/AP+/SSS+/FDX+）も満たす扱い。
+  STD/DXの両譜面が対象かは未確認で、定数DBの各譜面行の version で数えている。
+  削除曲が定数DBに残っていると母数に入る。MAGiCALのプレートは出典に無い
+
 ## ゲキチュ“ウマイ”度
 
 - 合算値 = maimai×1 ＋ CHUNITHM×1000 ＋ オンゲキ×1000

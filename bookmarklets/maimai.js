@@ -74,7 +74,7 @@
   const wantAll = window.__grcAsk
     ? (await window.__grcAsk('maimai-all', '取得する範囲を選んでください', [
       ['rating', 'レーティング対象曲のみ（速い）'],
-      ['all', '全曲も取得する（定数表用・1分ほど）'],
+      ['all', '全曲も取得する（定数表・プレート用）'],
     ])) === 'all'
     : false;
 
@@ -105,6 +105,7 @@
         s.isConstant = true;
         s.constUnknown = !!(r.is_unknown ?? r.unknown);
         s._img = r.img;
+        s.version = r.version ?? null;
         s._base = rateOf(r.const, s.score);
         s.ratingValue = s._base;
       }
@@ -126,8 +127,8 @@
   const allRows = []; // 全曲取得用: スコア一覧の各行
   {
     const need = new Set([...buckets.new, ...buckets.best].map((s) => DIFF_NO[s.difficulty]));
-    // 定数表に載りうるのはEXPERT以上なので、全曲取得ではその3ページを読む
-    if (wantAll) [2, 3, 4].forEach((d) => need.add(d));
+    // プレート判定にBASICから要るので、全曲取得では全難易度を読む
+    if (wantAll) [0, 1, 2, 3, 4].forEach((d) => need.add(d));
     const marks = new Map();
     const listed = new Set(); // 一覧に載っていた曲（マークの有無を問わず）
     const seenIcons = new Set();
@@ -224,24 +225,26 @@
     console.log(`[maimai] マーク適用: ${hit}曲 / 収集${marks.size}件`);
   }
 
-  // ---- 全曲取得: 対象曲以外で、定数が対象曲の最低定数−1.0以上の譜面 ----
-  // 範囲を絞るのはジャケット取得の時間と、表の見やすさのため
+  // ---- 全曲取得: 対象曲以外のプレイ済み譜面 ----
+  // 範囲は絞らず全部送る（文字データだけなので軽い）。表示範囲はツール側で選ぶ。
+  // ジャケットは重いので同梱せず jacketId だけ付け、送信後にツールが持っていない分を
+  // 要求してくる（→ window.__grcJacketUrl と統合版の __grcSend）
   const extra = [];
   if (wantAll && constMap) {
     const DIFF_NAME = ['BASIC', 'ADVANCED', 'EXPERT', 'MASTER', 'Re:MASTER'];
     const targets = [...buckets.new, ...buckets.best];
     const inTarget = new Set(targets.map((s) => `${normTitle(s.title)}|${DIFF_NO[s.difficulty]}|${s._dx ? 1 : 0}`));
-    const consts = targets.filter((s) => s.isConstant).map((s) => s.level);
-    const minConst = consts.length ? Math.min(...consts) - 1.0 : 0;
+    const seen = new Set();
     let noConst = 0;
     for (const r of allRows) {
-      if (inTarget.has(`${normTitle(r.title)}|${r.diffNo}|${r.dx}`)) continue;
+      const k = `${normTitle(r.title)}|${r.diffNo}|${r.dx}`;
+      if (inTarget.has(k) || seen.has(k)) continue;
+      seen.add(k);
       const d = constMap.get(`${r.title}|${d3(DIFF_NAME[r.diffNo])}|${r.dx}`);
       if (!d || typeof d.const !== 'number') {
         noConst++;
         continue;
       }
-      if (d.const < minConst) continue;
       const base = rateOf(d.const, r.score);
       extra.push({
         title: r.title,
@@ -252,20 +255,23 @@
         score: r.score,
         ratingValue: r.comboMark === 'AP' || r.comboMark === 'AP+' ? base + 1 : base,
         jacketUrl: null,
+        jacketId: d.img ?? null,
+        dx: !!r.dx,
+        version: d.version ?? null,
         comboMark: r.comboMark,
         syncMark: r.syncMark,
-        _img: d.img,
       });
     }
     extra.sort((a, b) => b.level - a.level || b.score - a.score);
     console.log(`[maimai] 全曲: 一覧${allRows.length}行（DX${allRows.filter((r) => r.dx).length}）` +
-      ` / 定数${minConst.toFixed(1)}以上の対象外${extra.length}譜面 / 定数DBに無い${noConst}`);
+      ` / 対象外${extra.length}譜面 / 定数DBに無い${noConst}`);
+    window.__grcJacketUrl = (id) => `${location.origin}/maimai-mobile/img/Music/${id}.png`;
   }
 
   // ---- ジャケット（同一オリジンの公式画像→data URL） ----
   console.log('[maimai] ジャケット取得中…');
   {
-    const jList = [...buckets.new, ...buckets.best, ...extra].filter((s) => s._img);
+    const jList = [...buckets.new, ...buckets.best].filter((s) => s._img);
     let ji = 0;
   for (const s of jList) {
     window.__grcProgress?.(`ジャケット取得中… ${++ji}/${jList.length}`);
@@ -287,7 +293,8 @@
   }
   }
 
-  const strip = (l) => l.map(({ _dx, _img, _idx, _base, ...s }) => s);
+  // dx はプレート判定（STD/DX別譜面）に使うので名前を変えて残す
+  const strip = (l) => l.map(({ _dx, _img, _idx, _base, ...s }) => (_dx === undefined ? s : { ...s, dx: !!_dx }));
   const out = {
     game: 'maimai',
     playerName,

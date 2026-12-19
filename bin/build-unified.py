@@ -9,6 +9,43 @@ import re
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent / 'bookmarklets'
+
+# 全曲取得のジャケット差分送信。ツールが「持っていないジャケットID」を要求してくるので、
+# このページ（同一オリジン）で取得してdata URLで送り返す。1回の実行で取る上限を設け、
+# 残りは次回の実行に回す（NETへの連続アクセスを抑えるため）
+JACKET_JS = r'''  window.__grcSendJackets = async (ids, target, progress) => {
+    const urlOf = window.__grcJacketUrl;
+    const all = Array.isArray(ids) ? ids.filter((id) => typeof id === "string" && /^[0-9a-f]{6,40}$/i.test(id)) : [];
+    const list = urlOf ? all.slice(0, 300) : [];
+    let batch = [];
+    let got = 0;
+    for (let i = 0; i < list.length; i++) {
+      progress(`ジャケット取得中… ${i + 1}/${list.length}（このページは開いたままにしてください）`);
+      try {
+        const res = await fetch(urlOf(list[i]));
+        if (res.ok) {
+          const blob = await res.blob();
+          const du = await new Promise((ok, ng) => {
+            const fr = new FileReader();
+            fr.onload = () => ok(fr.result);
+            fr.onerror = ng;
+            fr.readAsDataURL(blob);
+          });
+          batch.push([list[i], du]);
+          got++;
+        }
+      } catch { /* 取れなかった分は次回また要求される */ }
+      if (batch.length >= 20) {
+        target.postMessage({ type: "grc-jackets", items: batch }, TOOL_ORIGIN);
+        batch = [];
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    if (batch.length) target.postMessage({ type: "grc-jackets", items: batch }, TOOL_ORIGIN);
+    target.postMessage({ type: "grc-jackets-done", rest: all.length - list.length }, TOOL_ORIGIN);
+    return { got, rest: all.length - list.length };
+  };
+'''
 parts = []
 for game in ['maimai', 'chunithm', 'ongeki']:
     src = (root / f'{game}.js').read_text(encoding='utf-8')
@@ -83,6 +120,7 @@ out = (
     '    });\n'
     '    ovBox.append(...btns);\n'
     '  });\n'
+    + JACKET_JS +
     '  window.__grcSend = (out) => {\n'
     '    if (!TOOL_ORIGIN || TOOL_ORIGIN.includes(location.host)) return false;\n'
     '    ensureOverlay();\n'
@@ -106,11 +144,22 @@ out = (
     '    const startSend = (auto) => {\n'
     '      const w = window.open(`${TOOL_ORIGIN}/?receive=1${auto ? "&auto=1" : ""}`, "grc-tool");\n'
     '      if (!w) return false;\n'
+    '      // ジャケット要求が後から来るので、保存後もリスナーは残す（ready の再送には応じない）\n'
+    '      let saved = false;\n'
+    '      let jacketsStarted = false;\n'
     '      const onMsg = (e) => {\n'
     '        if (e.origin !== TOOL_ORIGIN) return;\n'
-    '        if (e.data === "grc-ready") w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);\n'
-    '        if (e.data === "grc-saved") {\n'
-    '          window.removeEventListener("message", onMsg);\n'
+    '        if (e.data === "grc-ready" && !saved) w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);\n'
+    '        if (e.data?.type === "grc-need-jackets" && !jacketsStarted) {\n'
+    '          jacketsStarted = true;\n'
+    '          window.__grcSendJackets(e.data.ids, e.source, (t) => { msg.textContent = t; }).then(({ got, rest }) => {\n'
+    '            window.removeEventListener("message", onMsg);\n'
+    '            msg.textContent = `カードに反映されました（ジャケット${got}枚を追加` + (rest > 0 ? `・残り${rest}枚は次回）` : "）");\n'
+    '          });\n'
+    '        }\n'
+    '        if (e.data === "grc-saved" && !saved) {\n'
+    '          saved = true;\n'
+    '          if (!out.extra) window.removeEventListener("message", onMsg);\n'
     '          msg.textContent = "カードに反映されました";\n'
     '          btn.textContent = "カードを見る";\n'
     '          btn.onclick = () => window.open(TOOL_ORIGIN, "grc-tool");\n'

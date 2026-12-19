@@ -56,8 +56,25 @@
         <select id="layout">
           <option value="summary">サマリー（横型）</option>
           <option value="grid" selected>グリッド（ジャケット・縦型）</option>
-          <option value="const">定数表（対象曲を定数別に）</option>
+          <option value="const">定数表（定数別）</option>
+          <option value="plate">プレート進捗（maimai・要全曲取得）</option>
         </select>
+      </span>
+      <span class="opt" id="range-controls" hidden>定数の範囲
+        <select id="range-mode">
+          <option value="auto">対象曲まわり（自動）</option>
+          <option value="custom">指定する</option>
+        </select>
+        <span id="range-custom" hidden>
+          <input type="number" id="range-min" step="0.1" min="1" max="15.9" value="14.0"
+            style="width:64px;background:#1a2140;border:1px solid #3d4670;border-radius:6px;color:#e8ebf2;padding:4px 6px;" />
+          〜
+          <input type="number" id="range-max" step="0.1" min="1" max="15.9" value="15.0"
+            style="width:64px;background:#1a2140;border:1px solid #3d4670;border-radius:6px;color:#e8ebf2;padding:4px 6px;" />
+        </span>
+      </span>
+      <span class="opt" id="plate-controls" hidden>一覧を出すプレート
+        <select id="plate-select"><option value="">（表のみ）</option></select>
       </span>
       <span class="opt"><input type="checkbox" id="show-best" checked />ベスト枠を表示</span>
       <span class="opt">表示曲数
