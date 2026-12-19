@@ -319,6 +319,7 @@ async function preloadJackets(dataByGame, bestCount) {
     if (bestCount === 'all') {
       (d.recent ?? []).forEach((s) => s.jacketUrl && urls.push(s.jacketUrl));
       (d.platinum ?? []).forEach((s) => s.jacketUrl && urls.push(s.jacketUrl));
+      (d.extra ?? []).forEach((s) => s.jacketUrl && urls.push(s.jacketUrl));
     }
   }
   return Promise.all(urls.map(loadImage));
@@ -1241,7 +1242,7 @@ async function drawTile(ctx, x, y, w, game, meta, song, index, showScore, mode, 
 // 対象曲を譜面定数ごとにまとめ、定数ラベル→ジャケット（スコアを重ねる）の順に流し込む。
 // 対象曲だけだと1定数あたり数曲しかないため、1定数1行にすると横が空いて縦に間延びする。
 // そこで複数の定数を同じ行に詰め、収まらない定数だけ次の行へ折り返す。
-// 入口はレーティング対象曲ページのデータのみ（全曲表は作らない → docs/specs.md）。
+// データの入口はレーティング対象曲ページのみ。全曲取得（任意）もそこから始めた実行に限る（→ docs/specs.md）。
 // プラチナ枠はスコアの意味が違う（PS）ので混ぜない
 const CT_LABEL_W = 70;
 const CT_GAP = 8;
@@ -1286,11 +1287,11 @@ function ctLayout(data, W, degraded) {
   return { items, tileW, height: items.length ? cy + pitch : 0 };
 }
 
-/** ベスト枠と新曲枠を合わせ、譜面定数の降順に行へまとめる。
+/** ベスト枠・新曲枠（全曲取得をした場合は対象外の譜面も）を合わせ、譜面定数の降順にまとめる。
  *  チェックサム不一致のデータは定数を出さず整数Lvでまとめる（→ docs/specs.md） */
 export function constGroups(data, degraded = false) {
   const seen = new Map();
-  for (const s of [...(data.best ?? []), ...(data.recent ?? [])]) {
+  for (const s of [...(data.best ?? []), ...(data.recent ?? []), ...(data.extra ?? [])]) {
     const k = `${s.title}|${s.difficulty}`;
     const prev = seen.get(k);
     if (!prev || s.score > prev.score) seen.set(k, s);

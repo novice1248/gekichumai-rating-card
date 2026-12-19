@@ -21,6 +21,7 @@
  * @property {string} fetchedAt - 取得日時 ISO8601
  * @property {SongEntry[]} best - ベスト枠（旧曲枠）。取れなければ空配列
  * @property {SongEntry[]} recent - 新曲枠 / リーセント枠。取れなければ空配列
+ * @property {SongEntry[]} [extra] - 全曲取得（任意）で得た対象曲以外の譜面。定数表にだけ使う
  * @property {string} toolVersion - 出力したブックマークレットのバージョン
  */
 
@@ -33,7 +34,9 @@
 export function verifySignature(o) {
   if (typeof o.sig !== 'string') return 'missing';
   const src = JSON.stringify([o.game, o.playerName, o.rating, o.fetchedAt,
-    ...['best', 'recent'].map((k) => (o[k] || []).map((s) => [s.title, s.difficulty, s.score, s.ratingValue]))
+    // extra（全曲取得の対象外譜面）は付いているデータだけ含める。旧データの署名を壊さないため
+    ...['best', 'recent', ...(o.extra ? ['extra'] : [])]
+      .map((k) => (o[k] || []).map((s) => [s.title, s.difficulty, s.score, s.ratingValue]))
   ]) + ':gekichumai-rating-card:v1';
   let h = 5381;
   for (let i = 0; i < src.length; i++) h = ((h * 33) ^ src.charCodeAt(i)) >>> 0;
@@ -64,7 +67,10 @@ export function validateGameData(data) {
   // 曲エントリの型検証。jacketUrlはdata:image限定
   // （postMessage経由で外部URLを注入されると、描画時に外部サーバーへ
   //   画像リクエストが飛ぶ／CORS汚染でPNG書き出しが壊れるため）
-  for (const list of [data.best, data.recent, data.platinum ?? []]) {
+  if (data.extra != null && !Array.isArray(data.extra)) {
+    return { ok: false, error: 'extra が配列ではありません' };
+  }
+  for (const list of [data.best, data.recent, data.platinum ?? [], data.extra ?? []]) {
     for (const s of list) {
       if (typeof s !== 'object' || s === null || typeof s.title !== 'string') {
         return { ok: false, error: '曲データの形式が不正です' };

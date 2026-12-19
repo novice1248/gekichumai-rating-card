@@ -1,4 +1,4 @@
-// maimai でらっくすNET 用データ取得スクリプト v0.2
+// maimai でらっくすNET 用データ取得スクリプト v0.3
 // 使い方: https://maimaidx.jp/maimai-mobile/home/ratingTargetMusic/
 // （レコード→レーティング対象曲）を開いた状態で、DevToolsコンソールに全文貼り付けて実行。
 // ※ fetchで他ページを取りに行くと /error/ に飛ばされるため、開いているページのDOMを
@@ -6,7 +6,7 @@
 // 譜面定数・ジャケットは楽曲情報API（reiwa.f5.si、非営利可）で補完する。
 
 (async () => {
-  const VERSION = '0.2.0';
+  const VERSION = '0.3.0';
   if (!location.pathname.includes('ratingTargetMusic')) {
     alert('レーティング対象曲ページ（レコード→RATING対象曲）で実行してください\n※このページの閲覧にはmaimaiでらっくすNETのスタンダードコース（有料）加入が必要です');
     return;
@@ -68,18 +68,35 @@
   window.__grcProgress?.(`曲データ回収完了（ベスト${buckets.best.length}・新曲${buckets.new.length}）`);
   console.log('[maimai] 回収:', Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, v.length])));
 
+  // 全曲取得（定数表用）は任意。ジャケットが増えて時間がかかるので標準はオフ。
+  // 対象曲ページ（スタンダードコース限定）から始めた実行でしか取らないことで、
+  // 定数×スコアを非会員に渡さない方針を保つ（→ docs/specs.md）
+  const wantAll = window.__grcAsk
+    ? (await window.__grcAsk('maimai-all', '取得する範囲を選んでください', [
+      ['rating', 'レーティング対象曲のみ（速い）'],
+      ['all', '全曲も取得する（定数表用・1分ほど）'],
+    ])) === 'all'
+    : false;
+
   // ---- 譜面定数DBで補完（title+難易度+DX/STDで突合） ----
   const RANK_FACTORS = [
     [100.5, 22.4], [100.0, 21.6], [99.5, 21.1], [99.0, 20.8], [98.0, 20.3], [97.0, 20.0],
     [94.0, 16.8], [90.0, 15.2], [80.0, 13.6], [75.0, 12.0], [70.0, 11.2], [60.0, 9.6], [50.0, 8.0],
   ];
   const d3 = (d) => d.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3); // MAS/REM/EXP/ADV/BAS
+  const rateOf = (c, score) => {
+    const ach = Math.min(score, 100.5);
+    const factor = (RANK_FACTORS.find(([min]) => ach >= min) ?? [0, 0])[1];
+    return Math.floor(c * (ach / 100) * factor);
+  };
+  let constMap = null;
   try {
     console.log('[maimai] 譜面定数DB取得中…');
     window.__grcProgress?.('譜面定数DBを取得中…');
     const db = await dbFetch('https://reiwa.f5.si/maimai_record.json');
     const map = new Map();
     for (const r of db) map.set(`${r.title}|${d3(r.diff)}|${r.is_dx ? 1 : 0}`, r);
+    constMap = map;
     for (const list of Object.values(buckets)) {
       for (const s of list) {
         const r = map.get(`${s.title}|${d3(s.difficulty)}|${s._dx ? 1 : 0}`);
@@ -88,9 +105,7 @@
         s.isConstant = true;
         s.constUnknown = !!(r.is_unknown ?? r.unknown);
         s._img = r.img;
-        const ach = Math.min(s.score, 100.5);
-        const factor = (RANK_FACTORS.find(([min]) => ach >= min) ?? [0, 0])[1];
-        s._base = Math.floor(r.const * (ach / 100) * factor);
+        s._base = rateOf(r.const, s.score);
         s.ratingValue = s._base;
       }
       list.sort((a, b) => (b.ratingValue ?? -1) - (a.ratingValue ?? -1));
@@ -107,9 +122,12 @@
   // マークは対象曲ページに無く、fetchは全経路/error/へリダイレクトされる。
   // ただし同一オリジンの隠しiframeはページ遷移として扱われて読めるため、
   // 難易度別スコア一覧をこのページに居たまま読み込んで拾う。
+  const DIFF_NO = { BASIC: 0, ADVANCED: 1, EXPERT: 2, MASTER: 3, 'Re:MASTER': 4 };
+  const allRows = []; // 全曲取得用: スコア一覧の各行
   {
-    const DIFF_NO = { BASIC: 0, ADVANCED: 1, EXPERT: 2, MASTER: 3, 'Re:MASTER': 4 };
     const need = new Set([...buckets.new, ...buckets.best].map((s) => DIFF_NO[s.difficulty]));
+    // 定数表に載りうるのはEXPERT以上なので、全曲取得ではその3ページを読む
+    if (wantAll) [2, 3, 4].forEach((d) => need.add(d));
     const marks = new Map();
     const listed = new Set(); // 一覧に載っていた曲（マークの有無を問わず）
     const seenIcons = new Set();
@@ -142,6 +160,15 @@
                 : has('fsp') ? 'FS+' : has('fs') ? 'FS' : null;
               const listKey = `${normTitle(nameEl.textContent)}|${pageDiff}`;
               listed.add(listKey);
+              if (wantAll) {
+                // 達成率は「%」付きのブロック（DXスコアのブロックと区別する）
+                const ach = [...row.querySelectorAll('.music_score_block')]
+                  .map((e) => e.textContent).find((t) => t.includes('%'));
+                const score = ach ? parseFloat(ach.replace(/[^\d.]/g, '')) : NaN;
+                if (!Number.isNaN(score)) {
+                  allRows.push({ title: nameEl.textContent.trim(), diffNo: pageDiff, dx, score, comboMark, syncMark });
+                }
+              }
               if (comboMark || syncMark) {
                 // 難易度は取得元ページのものが確実。曲名は表記ゆれを避けて正規化する
                 const key = listKey;
@@ -161,7 +188,7 @@
       });
 
     for (const dno of [...need].sort()) {
-      window.__grcProgress?.(`マーク取得中… 難易度${dno + 1}/${need.size}`);
+      window.__grcProgress?.(`スコア一覧を読み込み中… 難易度${dno + 1}`);
       const n = await readFrame(
         `${location.origin}/maimai-mobile/record/musicGenre/search/?genre=99&diff=${dno}`, dno);
       console.log(`[maimai] 難易度${dno}: マーク${n}件`);
@@ -197,10 +224,48 @@
     console.log(`[maimai] マーク適用: ${hit}曲 / 収集${marks.size}件`);
   }
 
+  // ---- 全曲取得: 対象曲以外で、定数が対象曲の最低定数−1.0以上の譜面 ----
+  // 範囲を絞るのはジャケット取得の時間と、表の見やすさのため
+  const extra = [];
+  if (wantAll && constMap) {
+    const DIFF_NAME = ['BASIC', 'ADVANCED', 'EXPERT', 'MASTER', 'Re:MASTER'];
+    const targets = [...buckets.new, ...buckets.best];
+    const inTarget = new Set(targets.map((s) => `${normTitle(s.title)}|${DIFF_NO[s.difficulty]}|${s._dx ? 1 : 0}`));
+    const consts = targets.filter((s) => s.isConstant).map((s) => s.level);
+    const minConst = consts.length ? Math.min(...consts) - 1.0 : 0;
+    let noConst = 0;
+    for (const r of allRows) {
+      if (inTarget.has(`${normTitle(r.title)}|${r.diffNo}|${r.dx}`)) continue;
+      const d = constMap.get(`${r.title}|${d3(DIFF_NAME[r.diffNo])}|${r.dx}`);
+      if (!d || typeof d.const !== 'number') {
+        noConst++;
+        continue;
+      }
+      if (d.const < minConst) continue;
+      const base = rateOf(d.const, r.score);
+      extra.push({
+        title: r.title,
+        difficulty: DIFF_NAME[r.diffNo],
+        level: d.const,
+        isConstant: true,
+        constUnknown: !!(d.is_unknown ?? d.unknown),
+        score: r.score,
+        ratingValue: r.comboMark === 'AP' || r.comboMark === 'AP+' ? base + 1 : base,
+        jacketUrl: null,
+        comboMark: r.comboMark,
+        syncMark: r.syncMark,
+        _img: d.img,
+      });
+    }
+    extra.sort((a, b) => b.level - a.level || b.score - a.score);
+    console.log(`[maimai] 全曲: 一覧${allRows.length}行（DX${allRows.filter((r) => r.dx).length}）` +
+      ` / 定数${minConst.toFixed(1)}以上の対象外${extra.length}譜面 / 定数DBに無い${noConst}`);
+  }
+
   // ---- ジャケット（同一オリジンの公式画像→data URL） ----
   console.log('[maimai] ジャケット取得中…');
   {
-    const jList = [...buckets.new, ...buckets.best].filter((s) => s._img);
+    const jList = [...buckets.new, ...buckets.best, ...extra].filter((s) => s._img);
     let ji = 0;
   for (const s of jList) {
     window.__grcProgress?.(`ジャケット取得中… ${++ji}/${jList.length}`);
@@ -232,11 +297,13 @@
     best: strip(buckets.best),
     recent: strip(buckets.new),
   };
+  if (wantAll) out.extra = strip(extra);
 
   // 簡易チェックサム（気休めの抑止。コードを読める人には偽造可能 → docs/specs.md）
   const sigOf = (o) => {
     const src = JSON.stringify([o.game, o.playerName, o.rating, o.fetchedAt,
-      ...['best', 'recent'].map((k) => (o[k] || []).map((s) => [s.title, s.difficulty, s.score, s.ratingValue]))
+      ...['best', 'recent', ...(o.extra ? ['extra'] : [])]
+        .map((k) => (o[k] || []).map((s) => [s.title, s.difficulty, s.score, s.ratingValue]))
     ]) + ':gekichumai-rating-card:v1';
     let h = 5381;
     for (let i = 0; i < src.length; i++) h = ((h * 33) ^ src.charCodeAt(i)) >>> 0;

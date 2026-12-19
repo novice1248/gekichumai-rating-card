@@ -87,6 +87,8 @@ export const MOCK_DATA = {
     game: 'maimai', playerName: 'ＭＯＣＫ', rating: 15432, fetchedAt: NOW, toolVersion: 'mock',
     best: maimaiSongs(35, 14.9, ['MASTER', 'MASTER', 'Re:MASTER', 'EXPERT']),
     recent: maimaiSongs(15, 14.4, ['MASTER', 'Re:MASTER']),
+    // 全曲取得をした場合の対象外譜面（定数表でだけ使う）
+    extra: maimaiSongs(20, 14.6, ['MASTER', 'EXPERT']).map((s, i) => ({ ...s, title: `${s.title} EX${i + 1}` })),
   },
   chunithm: {
     game: 'chunithm', playerName: 'ＭＯＣＫ', rating: 16.52, fetchedAt: NOW, toolVersion: 'mock',
