@@ -2,19 +2,45 @@ import { renderCard } from './render.js';
 import { validateGameData, verifySignature } from './schema.js';
 import { MOCK_DATA } from './mock.js';
 import { GAME_META, recalcRating } from './tiers.js';
+import { constTableSongs } from './render.js';
+import { PLATES, allPlateProgress, plateProgress, playedIndex, plateLabel } from './plates.js';
 
 const state = { maimai: null, chunithm: null, ongeki: null };
 const sigStates = { maimai: null, chunithm: null, ongeki: null };
 
 // ---- IndexedDBへの自動保存（JSONファイルを取っておかなくて済むように） ----
 const DB_NAME = 'gekichumai-rating-card';
+// v2: 全曲取得の譜面のジャケットを jacketId → data URL で貯める jackets ストアを追加。
+// 接続は1本を使い回し、別タブが新しい版を開こうとしたら閉じて道を譲る
+// （譲らないと、更新前から開いていたタブがv2への更新を止め続ける）
+let dbPromise = null;
 function idbOpen() {
-  return new Promise((ok, ng) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore('games');
-    req.onsuccess = () => ok(req.result);
-    req.onerror = () => ng(req.error);
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((ok, ng) => {
+    const req = indexedDB.open(DB_NAME, 2);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('games')) db.createObjectStore('games');
+      if (!db.objectStoreNames.contains('jackets')) db.createObjectStore('jackets');
+    };
+    req.onblocked = () => {
+      document.getElementById('status').textContent =
+        'データ保存の更新待ちです。このツールを開いている他のタブを閉じてください';
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      ok(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      ng(req.error);
+    };
   });
+  return dbPromise;
 }
 async function idbSave(game, data) {
   try {
@@ -45,6 +71,146 @@ async function idbLoadAll() {
     return {};
   }
 }
+const jackets = new Map();
+// ジャケット保管庫のID。NET側は「このIDの保管庫に送信済み」を記録して重複送信を省くので、
+// 保管庫を空にしたらIDも作り直す（作り直さないと、消した分が二度と送られてこない）
+const STORE_ID_KEY = 'grc-jacket-store-id';
+function jacketStoreId(reset = false) {
+  try {
+    let id = reset ? null : localStorage.getItem(STORE_ID_KEY);
+    if (!id) {
+      id = crypto.randomUUID();
+      localStorage.setItem(STORE_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    // 覚えておけないなら送信済みの記録を使わせない（毎回送ってもらう）。
+    // ここで投げると起動時のデータ復元・描画まで止まる
+    return null;
+  }
+}
+let jacketsLoaded = null;
+async function idbLoadJackets() {
+  try {
+    const db = await idbOpen();
+    await new Promise((ok) => {
+      const req = db.transaction('jackets').objectStore('jackets').openCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) return ok();
+        jackets.set(cur.key, cur.value);
+        cur.continue();
+      };
+      req.onerror = () => ok();
+    });
+  } catch { /* 読めなければ仮ジャケットで描くだけ */ }
+}
+/** 受信データ同梱のジャケット（{id: dataURL}）を検証して取り出す。
+ *  data:image のみ受け付ける（外部URLの注入で描画時に外へリクエストが飛ぶのを防ぐ） */
+function takeJackets(payload) {
+  const raw = payload?.jackets;
+  if (payload) delete payload.jackets; // 曲データ側には残さない（ストアを分ける）
+  if (!raw || typeof raw !== 'object') return [];
+  return Object.entries(raw).filter(([id, du]) =>
+    /^[0-9a-f]{6,40}$/i.test(id) && typeof du === 'string' && du.startsWith('data:image/'));
+}
+async function idbSaveJackets(items) {
+  try {
+    const db = await idbOpen();
+    await new Promise((ok, ng) => {
+      const tx = db.transaction('jackets', 'readwrite');
+      for (const [id, du] of items) tx.objectStore('jackets').put(du, id);
+      tx.oncomplete = ok;
+      tx.onerror = () => ng(tx.error);
+    });
+  } catch (e) {
+    console.warn('ジャケット保存失敗:', e);
+    // 呼び出し側が「保存した」とNETへ返さないよう、失敗は伝える
+    throw e;
+  }
+}
+
+// 定数表の範囲。端末に覚えておく。未設定なら、データが来た時点で対象曲から初期値を決める
+const RANGE_KEY = 'grc-const-range';
+function loadRange() {
+  try {
+    const r = JSON.parse(localStorage.getItem(RANGE_KEY) ?? 'null');
+    if (r && (Number.isFinite(r.min) || Number.isFinite(r.max))) return r;
+  } catch { /* 未設定として扱う */ }
+  return null;
+}
+function currentRange() {
+  const min = parseFloat(document.getElementById('range-min').value);
+  const max = parseFloat(document.getElementById('range-max').value);
+  return { min: Number.isFinite(min) ? min : null, max: Number.isFinite(max) ? max : null };
+}
+/** 範囲が未設定なら、対象曲の定数（最低の整数部〜最高）を初期値にする */
+function initRangeFromData() {
+  if (loadRange()) return;
+  const consts = Object.values(state).filter(Boolean)
+    .flatMap((d) => [...(d.best ?? []), ...(d.recent ?? [])])
+    .filter((s) => s.isConstant && typeof s.level === 'number').map((s) => s.level);
+  if (!consts.length) return;
+  document.getElementById('range-min').value = Math.floor(Math.min(...consts)).toFixed(1);
+  document.getElementById('range-max').value = Math.max(...consts).toFixed(1);
+}
+
+// プレートの母数に使う定数DB（全譜面・収録バージョン付き）。24時間キャッシュ
+const SONG_DB_URL = 'https://reiwa.f5.si/maimai_record.json';
+let songDb = null;
+let songDbLoading = null;
+async function loadSongDb() {
+  if (songDb) return songDb;
+  if (songDbLoading) return songDbLoading;
+  songDbLoading = (async () => {
+    const KEY = 'grc-db-cache:' + SONG_DB_URL;
+    try {
+      const c = JSON.parse(localStorage.getItem(KEY) ?? 'null');
+      if (c && Date.now() - c.t < 24 * 3600 * 1000) return (songDb = c.d);
+    } catch { /* 取り直す */ }
+    const d = await (await fetch(SONG_DB_URL)).json();
+    try {
+      localStorage.setItem(KEY, JSON.stringify({ t: Date.now(), d }));
+    } catch { /* 容量超過なら都度取得 */ }
+    return (songDb = d);
+  })();
+  try {
+    return await songDbLoading;
+  } finally {
+    songDbLoading = null;
+  }
+}
+
+async function buildPlateView(mockOn) {
+  const data = mockOn ? MOCK_DATA.maimai : state.maimai;
+  if (!data) return { rows: [], message: 'maimaiのデータがありません' };
+  if (!data.extra) {
+    return { rows: [], message: 'プレート進捗には全曲取得が必要です（ブックマーク実行時に「全曲も取得する」を選んでください）' };
+  }
+  if (!mockOn && (sigStates.maimai === 'invalid' || sigStates.maimai === 'missing')) {
+    return { rows: [], message: 'データの検証に失敗したため、プレート進捗は表示できません' };
+  }
+  let db;
+  try {
+    db = await loadSongDb();
+  } catch {
+    return { rows: [], message: '楽曲DBの取得に失敗しました。時間をおいて再度お試しください' };
+  }
+  const rows = allPlateProgress(db, data);
+  const sel = document.getElementById('plate-select').value;
+  let selected = null;
+  if (sel) {
+    const [name, kind] = sel.split('|');
+    const plate = PLATES.find((p) => p.name === name);
+    if (plate && plate.kinds.includes(kind)) {
+      const pr = plateProgress(db, playedIndex(data), plate, kind);
+      pr.remaining.sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
+      selected = { plate, kind, label: plateLabel(plate, kind), remaining: pr.remaining };
+    }
+  }
+  return { rows, selected };
+}
+
 async function idbClear() {
   const db = await idbOpen();
   await new Promise((ok) => {
@@ -66,6 +232,7 @@ async function notifyAndReloadPeers(game) {
 }
 bc?.addEventListener('message', async (e) => {
   if (e.data?.type !== 'updated') return;
+  await idbLoadJackets();
   const saved = await idbLoadAll();
   for (const [g, d] of Object.entries(saved)) {
     if (!d) continue;
@@ -80,6 +247,8 @@ let pending = false;
 
 function currentOpts() {
   return {
+    constRange: currentRange(),
+    jackets,
     layout: document.getElementById('layout').value,
     showBest: document.getElementById('show-best').checked,
     bestCount: (() => {
@@ -106,14 +275,19 @@ async function rerender() {
   rendering = true;
   // モック表示中は実データに触れず、表示だけ差し替える（保存データは常に無傷）
   const mockOn = document.getElementById('mock-toggle')?.checked;
+  const layout = document.getElementById('layout').value;
+  syncLayoutControls(layout);
   try {
+    const plateView = layout === 'plate' && currentOpts().games.maimai
+      ? await buildPlateView(mockOn) : null;
     if (mockOn) {
       await renderCard(canvas, structuredClone(MOCK_DATA), {
         ...currentOpts(),
+        plateView,
         sigStates: { maimai: 'valid', chunithm: 'valid', ongeki: 'valid' },
       });
     } else {
-      await renderCard(canvas, state, currentOpts());
+      await renderCard(canvas, state, { ...currentOpts(), plateView });
     }
   } finally {
     rendering = false;
@@ -131,6 +305,15 @@ async function rerender() {
       ? `読み込み済み: ${loaded.join(', ')}`
       : 'データ未読み込み（下の「初回セットアップ」からブックマークレットを登録して、各NETサイトで実行してください）';
   showRatingDiff(mockOn);
+  if (layout === 'const') {
+    const cut = Object.values(mockOn ? {} : state).filter(Boolean)
+      .reduce((n, d) => n + constTableSongs(d, currentRange()).truncated, 0);
+    if (cut) statusEl.textContent += `（範囲内の${cut}譜面は上限を超えたため省略。範囲を狭めると全部出ます）`;
+  }
+  if (!mockOn && layout === 'const') {
+    const miss = missingJacketIds(state.maimai).length;
+    if (miss) statusEl.textContent += `（この範囲のジャケット${miss}枚は未取得。次に全曲取得したときに埋まります）`;
+  }
 }
 
 // 枠から再計算したレーティングとNET表示の差を出す。差があるときは譜面定数DBが
@@ -155,10 +338,49 @@ function showRatingDiff(mockOn) {
 
 document.getElementById('mock-toggle').addEventListener('change', rerender);
 
+// 定数表・プレートの設定欄は、そのレイアウトのときだけ出す
+function syncLayoutControls(layout) {
+  document.getElementById('range-controls').hidden = layout !== 'const';
+  document.getElementById('plate-controls').hidden = layout !== 'plate';
+}
+{
+  const r = loadRange();
+  if (r) {
+    document.getElementById('range-min').value = r.min ?? '';
+    document.getElementById('range-max').value = r.max ?? '';
+  }
+  for (const id of ['range-min', 'range-max']) {
+    document.getElementById(id).addEventListener('change', () => {
+      localStorage.setItem(RANGE_KEY, JSON.stringify(currentRange()));
+      rerender();
+    });
+  }
+  const ps = document.getElementById('plate-select');
+  for (const p of PLATES) {
+    for (const k of p.kinds) {
+      const o = document.createElement('option');
+      o.value = `${p.name}|${k}`;
+      o.textContent = plateLabel(p, k);
+      ps.appendChild(o);
+    }
+  }
+  ps.addEventListener('change', rerender);
+}
+
+/** 今の定数表の範囲で表示する全曲取得譜面のうち、ジャケットをまだ持っていないID */
+function missingJacketIds(data) {
+  if (!data?.extra || sigStates.maimai === 'invalid' || sigStates.maimai === 'missing') return [];
+  const { songs } = constTableSongs(data, currentRange());
+  const ids = new Set();
+  for (const s of songs) if (s.jacketId && !s.jacketUrl && !jackets.has(s.jacketId)) ids.add(s.jacketId);
+  return [...ids];
+}
+
 document.getElementById('file-input').addEventListener('change', async (e) => {
   for (const file of e.target.files) {
     try {
       const parsed = JSON.parse(await file.text());
+      const incoming = takeJackets(parsed);
       const result = validateGameData(parsed);
       if (!result.ok) {
         alert(`${file.name}: ${result.error}`);
@@ -166,12 +388,18 @@ document.getElementById('file-input').addEventListener('change', async (e) => {
       }
       state[result.data.game] = result.data;
       sigStates[result.data.game] = verifySignature(result.data);
-      idbSave(result.data.game, result.data).then(() => notifyAndReloadPeers(result.data.game)); // 保存後はJSONファイルを消してOK
+      for (const [id, du] of incoming) jackets.set(id, du);
+      Promise.all([
+        idbSave(result.data.game, result.data),
+        incoming.length ? idbSaveJackets(incoming) : null,
+      ]).then(() => notifyAndReloadPeers(result.data.game)) // 保存後はJSONファイルを消してOK
+        .catch((err) => { statusEl.textContent = `保存に失敗しました: ${err?.message ?? err}`; });
     } catch (err) {
       alert(`${file.name}: JSONの読み込みに失敗しました (${err.message})`);
     }
   }
   e.target.value = '';
+  initRangeFromData();
   rerender();
 });
 
@@ -277,10 +505,12 @@ window.__card = {
 
 // ブックマークレット登録UI（配布先ではこのページのオリジンからスクリプトを読み込む）
 {
-  // プレビュー配信のURLからコピーすると、そのデプロイに固定されて古い版を
-  // 読み込み続けるため、pages.dev上では常に本番オリジンを指す
+  // デプロイごとのURL（<8桁hex>.<project>.pages.dev）からコピーすると、そのデプロイに
+  // 固定されて古い版を読み込み続けるため本番を指す。ブランチ別のプレビューURLは
+  // 検証用なので、そのURL自身のスクリプトを読む
   const PROD_ORIGIN = 'https://gekichumai-card-3e325b.pages.dev';
-  const origin = location.hostname.endsWith('pages.dev') ? PROD_ORIGIN : location.origin;
+  const isPerDeployUrl = /^[0-9a-f]{8}\.gekichumai-card-3e325b\.pages\.dev$/.test(location.hostname);
+  const origin = isPerDeployUrl ? PROD_ORIGIN : location.origin;
   const loader =
     `javascript:(()=>{const s=document.createElement('script');` +
     `s.src='${origin}/bookmarklets/gekichumai.js?t='+Date.now();` +
@@ -313,27 +543,62 @@ const isAllowedOrigin = (origin) => {
     return false;
   }
 };
-window.addEventListener('message', (e) => {
+// NET側は受信準備の合図（grc-ready）に毎回データを送り返してくるので、同じ取得の
+// 2回目以降は保存済みとして扱う（同じ送信の再送で二重に保存しない）
+// 受信済みの送信 → その保存処理。同じ送信の再送には、保存が終わってから同じ応答を返す
+// （保存中に先に grc-saved を返すと、NET側が grc-store を受け取る前に聞くのをやめる）
+const handled = new Map();
+function replySaved(source, origin) {
+  try {
+    source?.postMessage({ type: 'grc-store', storeId: jacketStoreId() }, origin);
+    source?.postMessage('grc-saved', origin);
+  } catch { /* 返せなくても保存は済んでいる */ }
+}
+const isAutoTab = () => location.search.includes('auto=1') && window.opener;
+function closeIfAuto() {
+  if (!isAutoTab()) return;
+  statusEl.textContent = '保存しました。このタブは自動で閉じます';
+  setTimeout(() => window.close(), 700);
+}
+window.addEventListener('message', async (e) => {
   if (!isAllowedOrigin(e.origin)) return;
   if (e.data?.type !== 'grc-data') return;
+  const hkey = `${e.data.payload?.game}|${e.data.payload?.fetchedAt}`;
+  if (handled.has(hkey)) {
+    handled.get(hkey).then((ok) => ok && replySaved(e.source, e.origin));
+    return;
+  }
+  let settle;
+  handled.set(hkey, new Promise((r) => { settle = r; }));
+  const incomingJackets = takeJackets(e.data.payload);
   const result = validateGameData(e.data.payload);
   if (!result.ok) {
     statusEl.textContent = `受信データが不正です: ${result.error}`;
+    settle(false);
+    handled.delete(hkey);
     return;
   }
   state[result.data.game] = result.data;
   sigStates[result.data.game] = verifySignature(result.data);
-  idbSave(result.data.game, result.data).then(() => {
+  initRangeFromData();
+  for (const [id, du] of incomingJackets) jackets.set(id, du);
+  // ジャケットの保存まで済んでから「保存した」と返す。NET側はこれを見て
+  // 送信済みとして記録するので、先に返すと保存に失敗した分が二度と届かない
+  Promise.all([
+    idbSave(result.data.game, result.data),
+    jacketsLoaded,
+    incomingJackets.length ? idbSaveJackets(incomingJackets) : null,
+  ]).then(() => {
+    settle(true);
     notifyAndReloadPeers(result.data.game);
-    // 送信元（NETページのオーバーレイ）に完了を返す
-    try {
-      e.source?.postMessage('grc-saved', e.origin);
-    } catch { /* 返せなくても保存は済んでいる */ }
+    replySaved(e.source, e.origin);
     // 自動送信で開かれたタブは、保存を終えたら自分で閉じてタブを残さない
-    if (location.search.includes('auto=1') && window.opener) {
-      statusEl.textContent = '保存しました。このタブは自動で閉じます';
-      setTimeout(() => window.close(), 700);
-    }
+    closeIfAuto();
+  }).catch((err) => {
+    settle(false);
+    // 失敗した送信は記録から外し、再送で保存をやり直せるようにする
+    handled.delete(hkey);
+    statusEl.textContent = `保存に失敗しました: ${err?.message ?? err}`;
   });
   rerender();
 });
@@ -354,6 +619,10 @@ if (location.search.includes('receive=1')) {
 
 // 起動時: 前回読み込んだデータを自動復元（JSONファイルを取っておく必要はない）
 (async () => {
+  jacketsLoaded = idbLoadJackets();
+  await jacketsLoaded;
+  // 保管庫が空なら（ブラウザに消された等）IDを作り直し、NET側に全部送り直させる
+  if (jackets.size === 0) jacketStoreId(true);
   const saved = await idbLoadAll();
   let restored = false;
   for (const [g, d] of Object.entries(saved)) {
@@ -363,5 +632,6 @@ if (location.search.includes('receive=1')) {
     restored = true;
   }
   if (restored) console.log('前回のデータを復元しました');
+  initRangeFromData();
   rerender();
 })();

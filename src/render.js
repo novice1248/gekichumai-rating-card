@@ -6,6 +6,7 @@
 
 import { GAME_META, tierOf, gekichumaiPower, formatSongRating, frameStats, isRainbowStar } from './tiers.js';
 import { rankOf, rankColor, formatScore } from './rank.js';
+import { KIND_RULES } from './plates.js';
 
 export const CARD_W = 1200;
 
@@ -17,6 +18,9 @@ const RAINBOW = ['#ff4d6d', '#ffa94d', '#ffe14d', '#4dff88', '#4dc4ff', '#8d6bff
 // 数字用のパステル虹（彩度を落として可読性を優先。縁取りとセットで使う）
 // 虹★5の見せ方: subtle=★と縁だけ / bold=タイル枠も虹 / max=枠＋外周の光＋きらめき
 let STAR_STYLE = 'max';
+// 全曲取得の譜面はジャケットを同梱せず jacketId だけ持つ。ツール側に貯めたものをここで引く
+let JACKETS = null;
+const jacketSrc = (s) => s.jacketUrl ?? (s.jacketId ? JACKETS?.get(s.jacketId) ?? null : null);
 const RAINBOW_SOFT = ['#ffb3c1', '#ffd9a8', '#fff3b0', '#c0f0cf', '#b8e2ff', '#d4c8ff', '#ffc2ea'];
 
 // ---------------------------------------------------------------- 共通素材
@@ -309,12 +313,16 @@ function loadImage(url) {
 }
 
 /** 対象データのジャケットを事前ロードしておく（失敗はnullでプレースホルダーに落ちる） */
-async function preloadJackets(dataByGame, bestCount) {
+async function preloadJackets(dataByGame, bestCount, songsByGame = null) {
   const urls = [];
   for (const g of GAMES_ORDER) {
     const d = dataByGame[g];
     if (!d) continue;
     const nBest = bestCount === 'all' ? d.best.length : bestCount;
+    if (songsByGame) {
+      (songsByGame[g] ?? []).forEach((s) => jacketSrc(s) && urls.push(jacketSrc(s)));
+      continue;
+    }
     d.best.slice(0, nBest).forEach((s) => s.jacketUrl && urls.push(s.jacketUrl));
     if (bestCount === 'all') {
       (d.recent ?? []).forEach((s) => s.jacketUrl && urls.push(s.jacketUrl));
@@ -355,7 +363,8 @@ function drawPlaceholderJacket(ctx, x, y, size, title, themeColor) {
 }
 
 async function drawJacket(ctx, x, y, size, song, themeColor) {
-  const img = song.jacketUrl ? await loadImage(song.jacketUrl) : null;
+  const src = jacketSrc(song);
+  const img = src ? await loadImage(src) : null;
   if (img) {
     ctx.save();
     roundRectPath(ctx, x, y, size, size, 6);
@@ -963,10 +972,9 @@ async function drawGrid(ctx, W, H, dataByGame, { bestCount, cols, showScore, nam
   if (allRainbow(dataByGame)) drawRainbowFrame(ctx, W, H);
 }
 
-async function drawGridSection(ctx, W, cols, y, game, data, { bestCount, showScore, sigState }) {
+/** 機種セクションの背景・見出し・レーティング（グリッドと定数表で共通） */
+function drawSectionChrome(ctx, W, y, secH, game, data, sigState) {
   const meta = GAME_META[game];
-  const { nBest, nRec, nPlat } = frameCounts(data, bestCount);
-  const secH = gridSectionHeight(data, bestCount, W, cols);
   const x = GRID_SIDE;
   const w = W - GRID_SIDE * 2;
 
@@ -1007,6 +1015,14 @@ async function drawGridSection(ctx, W, cols, y, game, data, { bestCount, showSco
   const rx = W - GRID_SIDE - rw - 16;
   drawRatingText(ctx, ratingText, rx, y + 14, 38, isRainbow ? null : tier.color);
   drawSigWarning(ctx, rx - 20, y + 26, sigState);
+}
+
+async function drawGridSection(ctx, W, cols, y, game, data, { bestCount, showScore, sigState }) {
+  const meta = GAME_META[game];
+  const { nBest, nRec, nPlat } = frameCounts(data, bestCount);
+  const secH = gridSectionHeight(data, bestCount, W, cols);
+  const x = GRID_SIDE;
+  drawSectionChrome(ctx, W, y, secH, game, data, sigState);
 
   // タイル（全枠モードでは BEST / NEW / P-SCORE をサブ見出し（定員つき）で描く）
   const tileW = tileWidth(W, cols);
@@ -1065,6 +1081,29 @@ const DIFF_STYLE = {
 
 function diffStyleOf(difficulty) {
   return DIFF_STYLE[difficulty] ?? { label: difficulty?.slice(0, 4) ?? '?', color: '#9aa3b8' };
+}
+
+/** マーク（FB/FC/AB・FC/AP/FS等）のチップ。左上が (x, y) */
+function drawMarkChips(ctx, x, y, song, fontPx = 11) {
+  if (!(song.fullBell || song.clearMark || song.comboMark || song.syncMark)) return;
+  const parts = [];
+  if (song.fullBell) parts.push(['FB', '#5fd4e8']);
+  if (song.clearMark) parts.push([song.clearMark, '#ffd97a']);
+  if (song.comboMark) parts.push([song.comboMark, song.comboMark.startsWith('AP') ? '#ffb84d' : '#7ee08a']);
+  if (song.syncMark) parts.push([song.syncMark, '#7fb8ff']);
+  ctx.font = `800 ${fontPx}px ${NUM_FONT}`;
+  const tw = parts.reduce((a, [t]) => a + ctx.measureText(t).width + 6, 10);
+  ctx.save();
+  paraPath(ctx, x, y, tw, fontPx + 7, 5);
+  ctx.fillStyle = 'rgba(11,14,29,0.85)';
+  ctx.fill();
+  ctx.restore();
+  let mx = x + 8;
+  for (const [t, c] of parts) {
+    ctx.fillStyle = c;
+    ctx.fillText(t, mx, y + 3);
+    mx += ctx.measureText(t).width + 6;
+  }
 }
 
 async function drawTile(ctx, x, y, w, game, meta, song, index, showScore, mode, degraded = false) {
@@ -1181,26 +1220,7 @@ async function drawTile(ctx, x, y, w, game, meta, song, index, showScore, mode, 
   ctx.fillText(truncate(ctx, song.title, w), x, y + w + 8);
 
   // マーク（オンゲキ: FB/FC/AB、maimai: FC/AP/FS等）はジャケット左下のチップに
-  if (song.fullBell || song.clearMark || song.comboMark || song.syncMark) {
-    const parts = [];
-    if (song.fullBell) parts.push(['FB', '#5fd4e8']);
-    if (song.clearMark) parts.push([song.clearMark, '#ffd97a']);
-    if (song.comboMark) parts.push([song.comboMark, song.comboMark.startsWith('AP') ? '#ffb84d' : '#7ee08a']);
-    if (song.syncMark) parts.push([song.syncMark, '#7fb8ff']);
-    ctx.font = `800 11px ${NUM_FONT}`;
-    const tw = parts.reduce((a, [t]) => a + ctx.measureText(t).width + 6, 10);
-    ctx.save();
-    paraPath(ctx, x - 3, y + w - 24, tw, 18, 5);
-    ctx.fillStyle = 'rgba(11,14,29,0.85)';
-    ctx.fill();
-    ctx.restore();
-    let mx = x + 5;
-    for (const [t, c] of parts) {
-      ctx.fillStyle = c;
-      ctx.fillText(t, mx, y + w - 21);
-      mx += ctx.measureText(t).width + 6;
-    }
-  }
+  drawMarkChips(ctx, x - 3, y + w - 24, song);
 
   // 難易度＋定数（左・難易度色）／スコア（右）
   ctx.font = `800 13px ${NUM_FONT}`;
@@ -1225,16 +1245,425 @@ async function drawTile(ctx, x, y, w, game, meta, song, index, showScore, mode, 
   }
 }
 
+// ---------------------------------------------------------------- 定数表
+
+// 対象曲を譜面定数ごとにまとめ、定数ラベル→ジャケット（スコアを重ねる）の順に流し込む。
+// 対象曲だけだと1定数あたり数曲しかないため、1定数1行にすると横が空いて縦に間延びする。
+// そこで複数の定数を同じ行に詰め、収まらない定数だけ次の行へ折り返す。
+// データの入口はレーティング対象曲ページのみ。全曲取得（任意）もそこから始めた実行に限る（→ docs/specs.md）。
+// プラチナ枠はスコアの意味が違う（PS）ので混ぜない
+const CT_LABEL_W = 70;
+const CT_GAP = 8;
+const CT_TITLE_H = 18;
+const CT_ROW_GAP = 8;
+const CT_COLS = 9;
+
+function ctTileW(W) {
+  const avail = W - GRID_SIDE * 2;
+  return (avail - CT_LABEL_W - CT_GAP * CT_COLS) / CT_COLS;
+}
+
+/** 定数ラベルとタイルの配置（セクション内容の左上を原点とする） */
+function ctLayout(data, W, degraded, range) {
+  const tileW = ctTileW(W);
+  const right = W - GRID_SIDE * 2;
+  const pitch = tileW + CT_TITLE_H + CT_ROW_GAP;
+  const items = [];
+  let cx = 0;
+  let cy = 0;
+  const newline = () => {
+    cx = 0;
+    cy += pitch;
+  };
+  for (const g of constGroups(data, degraded, range)) {
+    const need = CT_LABEL_W + g.songs.length * (CT_GAP + tileW);
+    // 今の行に収まらず、改行すれば1行に収まる定数は分割しない
+    if (cx > 0 && cx + need > right && need <= right) newline();
+    if (cx > 0 && cx + CT_LABEL_W + CT_GAP + tileW > right) newline();
+    items.push({ kind: 'label', x: cx, y: cy, label: g.label });
+    cx += CT_LABEL_W;
+    for (const song of g.songs) {
+      if (cx + CT_GAP + tileW > right + 0.5) {
+        newline();
+        cx = CT_LABEL_W; // 折り返しはラベル列の右から続ける
+      }
+      items.push({ kind: 'tile', x: cx + CT_GAP, y: cy, song });
+      cx += CT_GAP + tileW;
+    }
+    cx += CT_GAP * 2; // 定数の切れ目を少し空ける
+  }
+  return { items, tileW, height: items.length ? cy + pitch : 0 };
+}
+
+// 1枚に描く譜面の上限（キャンバスの最大サイズを超えないため。定数の高い順に残す）
+export const CT_MAX_SONGS = 600;
+
+/**
+ * 定数表に載せる譜面。対象曲（ベスト枠・新曲枠）と全曲取得の対象外譜面（extra）を合わせ、
+ * 定数の範囲 range で絞る（min/max が無い側は無制限）。
+ * チェックサム不一致のデータは対象曲だけにする（extraは署名の外に置けないため）
+ * @param {{ min?: number|null, max?: number|null }} [range]
+ * @returns {{ songs: object[], truncated: number }}
+ */
+export function constTableSongs(data, range = {}, degraded = false) {
+  const targets = [...(data.best ?? []), ...(data.recent ?? [])];
+  const extra = degraded ? [] : (data.extra ?? []);
+  const lv = (s) => (typeof s.level === 'number' ? s.level : 0);
+  // 検証NGのデータは定数を整数Lvに落として見せる方針なので、小数の定数で絞ると
+  // 範囲を動かして定数を逆算できてしまう。範囲は無視して対象曲を全部出す
+  const lo = !degraded && Number.isFinite(range?.min) ? range.min : -Infinity;
+  const hi = !degraded && Number.isFinite(range?.max) ? range.max : Infinity;
+  const picked = [...targets, ...extra].filter((s) => lv(s) >= lo - 1e-9 && lv(s) <= hi + 1e-9);
+  // 同じ譜面（曲名・難易度・STD/DX）が重なったらスコアの高い方を残す
+  const seen = new Map();
+  for (const s of picked) {
+    const k = `${s.title}|${s.difficulty}|${s.dx ? 1 : 0}`;
+    const prev = seen.get(k);
+    if (!prev || s.score > prev.score) seen.set(k, s);
+  }
+  const songs = [...seen.values()].sort((a, b) => lv(b) - lv(a) || b.score - a.score);
+  const truncated = Math.max(0, songs.length - CT_MAX_SONGS);
+  return { songs: songs.slice(0, CT_MAX_SONGS), truncated };
+}
+
+/** 定数表の譜面を譜面定数の降順にまとめる。
+ *  チェックサム不一致のデータは定数を出さず整数Lvでまとめる（→ docs/specs.md） */
+export function constGroups(data, degraded = false, range = {}) {
+  const groups = new Map();
+  for (const s of constTableSongs(data, range, degraded).songs) {
+    const lv = typeof s.level === 'number' && s.level > 0 ? s.level : null;
+    let key;
+    let label;
+    let sortKey;
+    if (lv === null) {
+      key = '?';
+      label = '?';
+      sortKey = -1;
+    } else if (degraded || !s.isConstant) {
+      const n = Math.floor(lv);
+      key = `lv${n}`;
+      label = String(n);
+      sortKey = n + 0.95;
+    } else {
+      const unknown = !!s.constUnknown;
+      key = `${lv.toFixed(1)}${unknown ? '?' : ''}`;
+      label = key;
+      // 同じ定数なら確定値の行を先に置く
+      sortKey = Math.round(lv * 10) / 10 - (unknown ? 0.001 : 0);
+    }
+    if (!groups.has(key)) groups.set(key, { key, label, sortKey, songs: [] });
+    groups.get(key).songs.push(s);
+  }
+  const out = [...groups.values()].sort((a, b) => b.sortKey - a.sortKey);
+  for (const g of out) g.songs.sort((a, b) => b.score - a.score);
+  return out;
+}
+
+// 上限で切った譜面があるときの注記の高さ（表が範囲を網羅していると誤解させない）
+const CT_NOTE_H = 30;
+function ctSectionHeight(d, W, degraded, range) {
+  const cut = constTableSongs(d, range, degraded).truncated;
+  return 86 + ctLayout(d, W, degraded, range).height + 4 + (cut ? CT_NOTE_H : 0);
+}
+
+function isDegraded(sigState) {
+  return sigState === 'missing' || sigState === 'invalid';
+}
+
+function ctTotalHeight(dataByGame, W, sigStates, range) {
+  let h = 118;
+  for (const g of GAMES_ORDER) {
+    const d = dataByGame[g];
+    if (!d) continue;
+    h += ctSectionHeight(d, W, isDegraded(sigStates?.[g]), range) + 18;
+  }
+  return h + 30;
+}
+
+/** ジャケット上に重ねるスコア。1,000,000以上は下4桁を「'2688」と縮めて詰める
+ *  （定数表で桁が揃い、上位帯の差が読み取りやすい） */
+export function compactScore(game, score) {
+  if (game === 'maimai') return score.toFixed(4);
+  if (score >= 1000000) return `'${String(score % 10000).padStart(4, '0')}`;
+  return String(score);
+}
+
+async function drawConstTable(ctx, W, H, dataByGame, { nameOverride, sigStates, range }) {
+  drawBaseBackground(ctx, W, H);
+  drawHeader(ctx, W, dataByGame, nameOverride);
+  let y = 118;
+  for (const game of GAMES_ORDER) {
+    const data = dataByGame[game];
+    if (!data) continue;
+    y = await drawConstSection(ctx, W, y, game, data, sigStates?.[game], range);
+    y += 18;
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.font = `600 12px ${FONT}`;
+  ctx.textAlign = 'right';
+  ctx.fillText('GEKICHUMAI RATING CARD', W - 36, H - 24);
+  ctx.textAlign = 'left';
+  if (allRainbow(dataByGame)) drawRainbowFrame(ctx, W, H);
+}
+
+async function drawConstSection(ctx, W, y, game, data, sigState, range) {
+  const meta = GAME_META[game];
+  const degraded = isDegraded(sigState);
+  const secH = ctSectionHeight(data, W, degraded, range);
+  drawSectionChrome(ctx, W, y, secH, game, data, sigState);
+
+  const { items, tileW } = ctLayout(data, W, degraded, range);
+  const ox = GRID_SIDE;
+  const oy = y + 86;
+  for (const it of items) {
+    if (it.kind === 'label') drawConstLabel(ctx, ox + it.x, oy + it.y, CT_LABEL_W, tileW, it.label, meta.themeColor);
+    else await drawConstTile(ctx, ox + it.x, oy + it.y, tileW, game, meta, it.song);
+  }
+  const cut = constTableSongs(data, range, degraded).truncated;
+  if (cut) {
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.font = `600 14px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(`ほか${cut}譜面は省略（定数の低い順。範囲を狭めると表示されます）`, ox, y + secH - 14);
+  }
+  return y + secH;
+}
+
+function drawConstLabel(ctx, x, y, w, h, label, themeColor) {
+  ctx.save();
+  roundRectPath(ctx, x, y, w, h, 8);
+  ctx.fillStyle = 'rgba(245,247,255,0.94)';
+  ctx.shadowColor = hexA(themeColor, 0.6);
+  ctx.shadowBlur = 10;
+  ctx.fill();
+  ctx.restore();
+  ctx.save();
+  roundRectPath(ctx, x + 4, y + 4, w - 8, h - 8, 5);
+  ctx.strokeStyle = '#1a1f36';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+  let size = 28;
+  ctx.font = `italic 900 ${size}px ${NUM_FONT}`;
+  while (ctx.measureText(label).width > w - 14 && size > 12) {
+    size -= 2;
+    ctx.font = `italic 900 ${size}px ${NUM_FONT}`;
+  }
+  ctx.fillStyle = '#12162a';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+}
+
+async function drawConstTile(ctx, x, y, w, game, meta, song) {
+  const diff = diffStyleOf(song.difficulty);
+  await drawJacket(ctx, x, y, w, song, meta.themeColor);
+
+  // スコアを読めるよう、下半分を暗くする
+  ctx.save();
+  roundRectPath(ctx, x, y, w, w, 6);
+  ctx.clip();
+  const shadeG = ctx.createLinearGradient(x, y + w * 0.3, x, y + w);
+  shadeG.addColorStop(0, 'rgba(8,10,22,0)');
+  shadeG.addColorStop(1, 'rgba(8,10,22,0.72)');
+  ctx.fillStyle = shadeG;
+  ctx.fillRect(x, y, w, w);
+  ctx.restore();
+
+  ctx.save();
+  roundRectPath(ctx, x + 1, y + 1, w - 2, w - 2, 5);
+  ctx.strokeStyle = diff.color;
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.restore();
+
+  drawMarkChips(ctx, x - 3, y + 5, song, 10);
+
+  // スコア（ランク色。SSS+は虹）
+  const text = compactScore(game, song.score);
+  let size = Math.round(w * 0.27);
+  ctx.font = `italic 900 ${size}px ${NUM_FONT}`;
+  while (ctx.measureText(text).width > w - 10 && size > 10) {
+    size -= 1;
+    ctx.font = `italic 900 ${size}px ${NUM_FONT}`;
+  }
+  const tw = ctx.measureText(text).width;
+  const sx = x + (w - tw) / 2;
+  const sy = y + w - size - 10;
+  const rc = rankColor(rankOf(game, song.score));
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(8,10,22,0.9)';
+  ctx.strokeText(text, sx, sy);
+  ctx.fillStyle = rc === null ? rainbowGradient(ctx, sx, sy, tw, RAINBOW_SOFT) : rc;
+  ctx.fillText(text, sx, sy);
+  ctx.restore();
+
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.font = `600 11px ${FONT}`;
+  ctx.fillText(truncate(ctx, song.title, w), x, y + w + 4);
+}
+
+// ---------------------------------------------------------------- プレート進捗（maimai）
+
+// 全プレート×種類の残り譜面数の表と、選んだプレートの未達成譜面の一覧を描く。
+// 達成状況の計算は src/plates.js。対象譜面の母数は定数DB（ツール側で取得）から取る
+const PL_ROW_H = 34;
+const PL_LIST_ROW_H = 26;
+const PL_LIST_MAX = 400;
+
+function plateViewHeight(view) {
+  let h = 118 + 86 + 34 + view.rows.length * PL_ROW_H + 24;
+  if (view.selected) {
+    const n = Math.min(view.selected.remaining.length, PL_LIST_MAX);
+    h += 64 + Math.ceil(n / 2) * PL_LIST_ROW_H + (view.selected.remaining.length > PL_LIST_MAX ? 26 : 0);
+  }
+  if (view.message) h = 118 + 86 + 80;
+  return h + 48;
+}
+
+function drawPlateView(ctx, W, H, dataByGame, view, { nameOverride, sigStates }) {
+  drawBaseBackground(ctx, W, H);
+  drawHeader(ctx, W, dataByGame, nameOverride);
+  const data = dataByGame.maimai;
+  const y = 118;
+  const secH = H - y - 48;
+  if (data) drawSectionChrome(ctx, W, y, secH, 'maimai', data, sigStates?.maimai);
+  const x = GRID_SIDE;
+  const w = W - GRID_SIDE * 2;
+  ctx.textBaseline = 'top';
+
+  if (view.message) {
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.font = `600 16px ${FONT}`;
+    ctx.fillText(view.message, x + 8, y + 96);
+    return;
+  }
+
+  // 表の見出し
+  const nameW = 90;
+  const kinds = ['極', '将', '神', '舞舞'];
+  const colW = (w - nameW) / kinds.length;
+  let ty = y + 86;
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.font = `800 13px ${FONT}`;
+  ctx.fillText('PLATE', x + 8, ty + 8);
+  kinds.forEach((k, i) => {
+    ctx.fillText(`${k}（${KIND_RULES[k].label}）`, x + nameW + i * colW + 8, ty + 8);
+  });
+  ty += 34;
+
+  for (const row of view.rows) {
+    ctx.fillStyle = 'rgba(255,255,255,0.04)';
+    ctx.fillRect(x, ty + 2, w, PL_ROW_H - 4);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `800 18px ${FONT}`;
+    ctx.fillText(row.plate.name, x + 14, ty + 8);
+    kinds.forEach((k, i) => {
+      const cx = x + nameW + i * colW + 8;
+      const pr = row.kinds[k];
+      if (!pr) {
+        ctx.fillStyle = 'rgba(255,255,255,0.2)';
+        ctx.font = `600 13px ${FONT}`;
+        ctx.fillText('—', cx, ty + 10);
+        return;
+      }
+      const left = pr.total - pr.done;
+      const isSel = view.selected && view.selected.plate === row.plate && view.selected.kind === k;
+      // 進捗バー
+      const bw = colW - 24;
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(cx, ty + PL_ROW_H - 10, bw, 4);
+      ctx.fillStyle = left === 0 ? '#ffd54f' : '#00bcd4';
+      ctx.fillRect(cx, ty + PL_ROW_H - 10, pr.total ? bw * (pr.done / pr.total) : 0, 4);
+      ctx.font = `italic 800 16px ${NUM_FONT}`;
+      if (left === 0 && pr.total > 0) {
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillText('達成', cx, ty + 6);
+      } else {
+        ctx.fillStyle = isSel ? '#7ee8fa' : '#ffffff';
+        ctx.fillText(`残り${left}`, cx, ty + 6);
+      }
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.font = `600 11px ${NUM_FONT}`;
+      ctx.textAlign = 'right';
+      ctx.fillText(`${pr.done}/${pr.total}`, cx + bw, ty + 9);
+      ctx.textAlign = 'left';
+      if (isSel) {
+        ctx.strokeStyle = '#7ee8fa';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(cx - 6, ty + 2, colW - 6, PL_ROW_H - 4);
+      }
+    });
+    ty += PL_ROW_H;
+  }
+
+  if (!view.selected) return;
+  // 選んだプレートの未達成譜面（未プレイ含む）。定数の高い順
+  const sel = view.selected;
+  ty += 24;
+  const headText = `${sel.label} まで残り ${sel.remaining.length} 譜面`;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `800 20px ${FONT}`;
+  ctx.fillText(headText, x + 8, ty);
+  const headW = ctx.measureText(headText).width;
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.font = `600 13px ${FONT}`;
+  ctx.fillText(`（条件: ${KIND_RULES[sel.kind].label}・未プレイ含む）`, x + 8 + headW + 12, ty + 6);
+  ty += 40;
+  const list = sel.remaining.slice(0, PL_LIST_MAX);
+  const half = Math.ceil(list.length / 2);
+  const colWL = w / 2;
+  list.forEach((c, i) => {
+    const cx = x + (i < half ? 0 : colWL) + 8;
+    const cy = ty + (i < half ? i : i - half) * PL_LIST_ROW_H;
+    const diff = diffStyleOf(c.difficulty);
+    ctx.fillStyle = diff.color;
+    ctx.font = `800 12px ${NUM_FONT}`;
+    ctx.fillText(diff.label, cx, cy + 4);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText(`${c.level != null ? c.level.toFixed(1) : '?'}${c.levelUnknown ? '?' : ''}`, cx + 40, cy + 4);
+    ctx.fillStyle = c.dx ? '#ffb84d' : '#7fb8ff';
+    ctx.font = `800 10px ${NUM_FONT}`;
+    ctx.fillText(c.dx ? 'DX' : 'STD', cx + 80, cy + 5);
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.font = `600 13px ${FONT}`;
+    ctx.fillText(truncate(ctx, c.title, colWL - 250), cx + 112, cy + 3);
+    // 現状（未プレイ／スコア＋マーク）
+    ctx.textAlign = 'right';
+    ctx.font = `600 12px ${NUM_FONT}`;
+    if (!c.played) {
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.fillText('未プレイ', cx + colWL - 24, cy + 4);
+    } else {
+      const marks = [c.played.comboMark, c.played.syncMark].filter(Boolean).join(' ');
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.fillText(`${c.played.score.toFixed(4)}%${marks ? ' ' + marks : ''}`, cx + colWL - 24, cy + 4);
+    }
+    ctx.textAlign = 'left';
+  });
+  if (sel.remaining.length > PL_LIST_MAX) {
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.font = `600 12px ${FONT}`;
+    ctx.fillText(`ほか ${sel.remaining.length - PL_LIST_MAX} 譜面`, x + 8, ty + half * PL_LIST_ROW_H + 6);
+  }
+}
+
 // ---------------------------------------------------------------- エントリポイント
 
 /**
  * @param {HTMLCanvasElement} canvas
  * @param {{maimai?: object, chunithm?: object, ongeki?: object}} dataByGame
- * @param {{ layout?: 'summary'|'grid', showBest?: boolean, bestCount?: number,
+ * @param {{ layout?: 'summary'|'grid'|'const', showBest?: boolean, bestCount?: number,
  *           showScore?: boolean }} [opts]
  */
 export async function renderCard(canvas, dataByGame, opts = {}) {
   STAR_STYLE = opts.starStyle ?? 'max';
+  JACKETS = opts.jackets ?? null;
+  const range = opts.constRange ?? {};
   const layout = opts.layout ?? 'summary';
   const showBest = opts.showBest ?? true;
   const bestCount = opts.bestCount ?? 5;
@@ -1247,12 +1676,25 @@ export async function renderCard(canvas, dataByGame, opts = {}) {
   for (const g of enabled) filtered[g] = dataByGame[g] ?? null;
   dataByGame = filtered;
 
-  await Promise.all([preloadJackets(dataByGame, bestCount), preloadLogos()]);
+  // 定数表は枠の全曲を出すので、表示曲数の設定に関係なく全ジャケットを読む
+  let songsByGame = null;
+  if (layout === 'const') {
+    songsByGame = {};
+    for (const g of GAMES_ORDER) {
+      if (dataByGame[g]) songsByGame[g] = constTableSongs(dataByGame[g], range, isDegraded(opts.sigStates?.[g])).songs;
+    }
+  }
+  await Promise.all([preloadJackets(dataByGame, bestCount, songsByGame), preloadLogos()]);
 
   const { W: gridW, cols } = gridLayoutOf(bestCount, dataByGame);
   const W = layout === 'grid' ? gridW : CARD_W;
-  const H = layout === 'grid' ? gridTotalHeight(dataByGame, bestCount, W, cols) : SUMMARY_H;
-  const dpr = H > 2200 ? 1.5 : 2;
+  const H = layout === 'grid' ? gridTotalHeight(dataByGame, bestCount, W, cols)
+    : layout === 'const' ? ctTotalHeight(dataByGame, W, opts.sigStates, range)
+      : layout === 'plate' ? plateViewHeight(opts.plateView ?? { rows: [], message: 'データがありません' })
+        : SUMMARY_H;
+  // キャンバスの1辺の上限（約32,000px）を超えないよう、縦に長いときは解像度を下げる
+  // iOS Safari のcanvasは面積（約16.7M px）が上限で、超えると何も描かれない
+  const dpr = Math.min(H > 2200 ? 1.5 : 2, 30000 / H, Math.sqrt(16_000_000 / (W * H)));
   canvas.width = W * dpr;
   canvas.height = Math.round(H * dpr);
   canvas.style.width = '100%';
@@ -1260,7 +1702,12 @@ export async function renderCard(canvas, dataByGame, opts = {}) {
   ctx.scale(dpr, dpr);
   ctx.textBaseline = 'top';
 
-  if (layout === 'grid') {
+  if (layout === 'plate') {
+    drawPlateView(ctx, W, H, dataByGame, opts.plateView ?? { rows: [], message: 'データがありません' },
+      { nameOverride, sigStates: opts.sigStates });
+  } else if (layout === 'const') {
+    await drawConstTable(ctx, W, H, dataByGame, { nameOverride, sigStates: opts.sigStates, range });
+  } else if (layout === 'grid') {
     await drawGrid(ctx, W, H, dataByGame, { bestCount, cols, showScore, nameOverride, sigStates: opts.sigStates });
   } else {
     drawSummary(ctx, dataByGame, { showBest, bestCount, nameOverride, sigStates: opts.sigStates });

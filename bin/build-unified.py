@@ -9,6 +9,26 @@ import re
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent / 'bookmarklets'
+
+# 全曲取得のジャケットの送信済み記録（NETサイト側のlocalStorage）。ツールが保存を
+# 確認したIDだけ記録し、次回からは送らない。ツール側の保管庫IDが変わったら
+# （保存データを消した等）記録を捨てて送り直す
+JACKET_JS = r'''  window.__grcJacketSent = {
+    key: (game) => "grc-jackets-sent:" + game,
+    load(game) {
+      try {
+        const o = JSON.parse(localStorage.getItem(this.key(game)) ?? "null");
+        return new Set(o?.ids ?? []);
+      } catch { return new Set(); }
+    },
+    storeId(game) {
+      try { return JSON.parse(localStorage.getItem(this.key(game)) ?? "null")?.store ?? null; } catch { return null; }
+    },
+    save(game, store, ids) {
+      try { localStorage.setItem(this.key(game), JSON.stringify({ store, ids: [...ids] })); } catch {}
+    },
+  };
+'''
 parts = []
 for game in ['maimai', 'chunithm', 'ongeki']:
     src = (root / f'{game}.js').read_text(encoding='utf-8')
@@ -60,6 +80,30 @@ out = (
     '    ensureOverlay();\n'
     '    ovMsg.textContent = text;\n'
     '  };\n'
+    '  // 取得前の選択（オーバーレイ上のボタン）。選ばれた値で解決する。\n'
+    '  // 前回の選択をこのサイトのlocalStorageに覚えておき、強調表示する\n'
+    '  window.__grcAsk = (key, text, options) => new Promise((ok) => {\n'
+    '    ensureOverlay();\n'
+    '    ovMsg.textContent = text;\n'
+    '    const LS = "grc-ask:" + key;\n'
+    '    let last = null;\n'
+    '    try { last = localStorage.getItem(LS); } catch {}\n'
+    '    const btns = options.map(([value, label]) => {\n'
+    '      const b = document.createElement("button");\n'
+    '      b.textContent = label;\n'
+    '      const on = value === last || (last === null && value === options[0][0]);\n'
+    '      b.style.cssText = "font-size:16px;padding:12px 24px;border-radius:10px;min-width:260px;" +\n'
+    '        (on ? "border:0;background:#5b6cff;color:#fff;" : "border:1px solid #778;background:transparent;color:#ccd;");\n'
+    '      b.onclick = () => {\n'
+    '        try { localStorage.setItem(LS, value); } catch {}\n'
+    '        btns.forEach((x) => x.remove());\n'
+    '        ok(value);\n'
+    '      };\n'
+    '      return b;\n'
+    '    });\n'
+    '    ovBox.append(...btns);\n'
+    '  });\n'
+    + JACKET_JS +
     '  window.__grcSend = (out) => {\n'
     '    if (!TOOL_ORIGIN || TOOL_ORIGIN.includes(location.host)) return false;\n'
     '    ensureOverlay();\n'
@@ -83,11 +127,22 @@ out = (
     '    const startSend = (auto) => {\n'
     '      const w = window.open(`${TOOL_ORIGIN}/?receive=1${auto ? "&auto=1" : ""}`, "grc-tool");\n'
     '      if (!w) return false;\n'
+    '      let saved = false;\n'
+    '      let toolStore = null;\n'
     '      const onMsg = (e) => {\n'
     '        if (e.origin !== TOOL_ORIGIN) return;\n'
-    '        if (e.data === "grc-ready") w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);\n'
-    '        if (e.data === "grc-saved") {\n'
+    '        if (e.data === "grc-ready" && !saved) w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);\n'
+    '        // ツールのジャケット保管庫ID（保存の直前に届く）\n'
+    '        if (e.data?.type === "grc-store") toolStore = e.data.storeId ?? null;\n'
+    '        if (e.data === "grc-saved" && !saved) {\n'
+    '          saved = true;\n'
     '          window.removeEventListener("message", onMsg);\n'
+    '          if (toolStore && window.__grcJacketSent) {\n'
+    '            const S = window.__grcJacketSent;\n'
+    '            const ids = S.storeId(out.game) === toolStore ? S.load(out.game) : new Set();\n'
+    '            Object.keys(out.jackets ?? {}).forEach((id) => ids.add(id));\n'
+    '            S.save(out.game, toolStore, ids);\n'
+    '          }\n'
     '          msg.textContent = "カードに反映されました";\n'
     '          btn.textContent = "カードを見る";\n'
     '          btn.onclick = () => window.open(TOOL_ORIGIN, "grc-tool");\n'

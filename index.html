@@ -26,6 +26,7 @@
     button:hover, label.file-btn:hover { background: #354070; }
     #file-input { display: none; }
     .opt { font-size: 14px; color: #aab1c6; display: flex; gap: 6px; align-items: center; }
+    .opt[hidden] { display: none; }
     #status { font-size: 13px; color: #8b93ab; margin-bottom: 12px; }
     #rating-diff:not(:empty) {
       font-size: 13px; color: #c9a35f; line-height: 1.7;
@@ -56,7 +57,21 @@
         <select id="layout">
           <option value="summary">サマリー（横型）</option>
           <option value="grid" selected>グリッド（ジャケット・縦型）</option>
+          <option value="const">定数表（定数別）</option>
+          <option value="plate">プレート進捗（maimai・要全曲取得）</option>
         </select>
+      </span>
+      <span class="opt" id="range-controls" hidden>定数の範囲
+        <span>
+          <input type="number" id="range-min" step="0.1" min="1" max="15.9" value="14.0"
+            style="width:64px;background:#1a2140;border:1px solid #3d4670;border-radius:6px;color:#e8ebf2;padding:4px 6px;" />
+          〜
+          <input type="number" id="range-max" step="0.1" min="1" max="15.9" value="15.0"
+            style="width:64px;background:#1a2140;border:1px solid #3d4670;border-radius:6px;color:#e8ebf2;padding:4px 6px;" />
+        </span>
+      </span>
+      <span class="opt" id="plate-controls" hidden>一覧を出すプレート
+        <select id="plate-select"><option value="">（表のみ）</option></select>
       </span>
       <span class="opt"><input type="checkbox" id="show-best" checked />ベスト枠を表示</span>
       <span class="opt">表示曲数

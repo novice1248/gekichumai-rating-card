@@ -11,5 +11,8 @@ PROJECT="gekichumai-card-3e325b"
 export CLOUDFLARE_ACCOUNT_ID
 DIR="$(mktemp -d)"
 git archive HEAD | tar -x -C "$DIR"
-MISE_NODE_VERSION=22.22.0 npx wrangler pages deploy "$DIR" --project-name="$PROJECT" --branch=main
+# 既定は本番（main）。プレビューに出すときは DEPLOY_BRANCH=<ブランチ名> を付ける
+# （URLは https://<ブランチ名>.gekichumai-card-3e325b.pages.dev ）
+BRANCH="${DEPLOY_BRANCH:-main}"
+MISE_NODE_VERSION=22.22.0 npx wrangler pages deploy "$DIR" --project-name="$PROJECT" --branch="$BRANCH"
 rm -rf "$DIR"
