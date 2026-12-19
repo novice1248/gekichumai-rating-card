@@ -1,16 +1,22 @@
-// オンゲキNET 用データ取得スクリプト v0.2
+// オンゲキNET 用データ取得スクリプト v0.3
 // 使い方: https://ongeki-net.com/ongeki-mobile/home/ratingTargetMusic/
 // （ホーム→レーティング対象曲）を開いた状態で、DevToolsコンソールに全文貼り付けて実行。
 // ※ maimaiと同じくfetchは /error/ に飛ばされるため、開いているページのDOMを直接解析。
 // セクションは見出し画像（title_ratingmusic_*.png）で判別する。
 
 (async () => {
-  const VERSION = '0.2.0';
+  const VERSION = '0.3.0';
   if (!location.pathname.includes('ratingTargetMusic')) {
     alert('レーティング対象曲ページ（ホーム→レーティング対象曲）を開いてから実行してください\n※このページの閲覧にはオンゲキNETのプレミアムコース（有料）加入が必要です');
     return;
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 全曲取得（任意）: 対象曲ページから始めた実行でだけ、スコア一覧も読む
+  // （入口を対象曲ページに限ることで有料コース加入の確認を兼ねる → docs/specs.md）
+  const wantAll = (await window.__grcAsk?.('ongeki-all', '取得する範囲を選んでください', [
+    ['rating', 'レーティング対象曲のみ（速い）'],
+    ['all', '全曲も取得する（定数表用）'],
+  ])) === 'all';
   // 定数DBは24時間localStorageキャッシュ（reiwa.f5.si の「過度なリクエスト禁止」への配慮）
   const dbFetch = async (url) => {
     const KEY = 'grc-db-cache:' + url;
@@ -112,12 +118,19 @@
     return Math.max(0, tsBase(c, s) + scoreMark + (fb ? 0.05 : 0) + clearBonus);
   };
   const d3 = (d) => d.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
+  const normTitle = (s) => (s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+  let dbMap = null;
+  let dbMapNorm = null;
   try {
     console.log('[ongeki] 譜面定数DB取得中…');
     window.__grcProgress?.('譜面定数DBを取得中…');
     const db = await dbFetch('https://reiwa.f5.si/ongeki_record.json');
     const map = new Map();
     for (const r of db) map.set(`${r.title}|${d3(r.diff)}`, r);
+    dbMap = map;
+    // 一覧とDBで全角半角・大小だけ違う曲名を拾うための引き先
+    dbMapNorm = new Map();
+    for (const r of db) dbMapNorm.set(`${normTitle(r.title)}|${d3(r.diff)}`, r);
     for (const [sec, list] of Object.entries(buckets)) {
       for (const s of list) {
         const r = map.get(`${s.title}|${d3(s.difficulty)}`);
@@ -137,6 +150,127 @@
     }
   } catch (e) {
     console.warn('[ongeki] 定数DB取得失敗（定数なしで続行）:', e.message);
+  }
+
+  // ---- 全曲取得: 難易度ごとのスコア一覧を同一オリジンの隠しiframeで読む ----
+  // fetchは /error/ に飛ばされるがiframeのページ遷移なら読める（maimaiと同じ）
+  const extra = [];
+  let allOk = false;
+  if (wantAll) {
+    const DIFF_BY_NO = { 0: 'BASIC', 1: 'ADVANCED', 2: 'EXPERT', 3: 'MASTER', 10: 'LUNATIC' };
+    const okDiffs = new Set();
+    const rows = [];
+    const readFrame = (dno) => new Promise((res) => {
+      const f = document.createElement('iframe');
+      f.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;';
+      const timer = setTimeout(() => {
+        f.remove();
+        res();
+      }, 90000);
+      f.onload = () => {
+        clearTimeout(timer);
+        try {
+          const doc = f.contentDocument;
+          // 一覧は未プレイ曲も並ぶので、曲名が1件も無ければ別ページ（エラー等）とみなす
+          if (f.contentWindow.location.pathname.includes('/record/musicGenre/search') &&
+            doc.querySelector('.music_label')) okDiffs.add(dno);
+          for (const box of doc.querySelectorAll('[class*="_score_back"]')) {
+            const title = box.querySelector('.music_label')?.textContent.trim();
+            const table = box.querySelector('.score_table');
+            if (!title || !table) continue; // 未プレイはスコア表が無い
+            // 列の並びに依存しないよう、見出しが TECHNICAL の列を読む
+            const ths = [...table.querySelectorAll('th')].map((t) => t.textContent);
+            const col = ths.findIndex((t) => t.includes('TECHNICAL'));
+            const td = col >= 0 ? table.querySelectorAll('td')[col] : null;
+            const score = parseInt(td?.textContent.replace(/[^\d]/g, '') ?? '', 10);
+            if (!Number.isFinite(score) || score <= 0) continue;
+            const icons = [...box.querySelectorAll('img[src*="music_icon"]')].map((i) => i.getAttribute('src') ?? '');
+            const has = (name) => icons.some((u) => new RegExp(`music_icon_${name}\\.`).test(u));
+            const clearMark = icons.some((u) => /music_icon_ab(?:p|plus|_plus)\./.test(u)) ? 'AB+'
+              : has('ab') ? 'AB' : has('fc') ? 'FC' : null;
+            rows.push({ title, difficulty: DIFF_BY_NO[dno], score, fullBell: has('fb'), clearMark });
+          }
+        } catch (e) {
+          console.warn('[ongeki] 一覧の読み取り失敗:', e.message);
+        }
+        f.remove();
+        res();
+      };
+      f.src = `${location.origin}/ongeki-mobile/record/musicGenre/search/?genre=99&diff=${dno}`;
+      document.body.appendChild(f);
+    });
+    const order = [0, 1, 2, 3, 10];
+    for (let i = 0; i < order.length; i++) {
+      window.__grcProgress?.(`スコア一覧を読み込み中… ${i + 1}/${order.length}`);
+      await readFrame(order[i]);
+      await sleep(1200);
+    }
+    // 1難易度でも欠けたら全曲取得は失敗扱い（欠けた難易度を「未プレイ」に見せないため）
+    allOk = !!dbMap && rows.length > 0 && order.every((d) => okDiffs.has(d));
+    if (!allOk) {
+      console.warn('[ongeki] 全曲取得に失敗（一覧またはDBが読めず）。対象曲のみ送ります');
+      window.__grcProgress?.('全曲取得に失敗しました。対象曲のみ送ります');
+    } else {
+      // 対象曲（ベスト・新曲枠）と重なる譜面は除く。プラチナ枠はTSの枠ではないので残す
+      const inTarget = new Set([...buckets.best, ...buckets.recent].map((s) => `${normTitle(s.title)}|${d3(s.difficulty)}`));
+      let noConst = 0;
+      for (const r of rows) {
+        if (inTarget.has(`${normTitle(r.title)}|${d3(r.difficulty)}`)) continue;
+        const d = dbMap.get(`${r.title}|${d3(r.difficulty)}`) ?? dbMapNorm.get(`${normTitle(r.title)}|${d3(r.difficulty)}`);
+        if (!d || typeof d.const !== 'number') {
+          noConst++;
+          continue;
+        }
+        extra.push({
+          title: r.title,
+          difficulty: r.difficulty,
+          level: d.const,
+          isConstant: true,
+          constUnknown: !!(d.is_unknown ?? d.unknown),
+          score: r.score,
+          ratingValue: Math.round(tsRate(d.const, r.score, r.fullBell, r.clearMark) * 1000) / 1000,
+          jacketUrl: null,
+          jacketId: d.img ?? null,
+          fullBell: r.fullBell,
+          clearMark: r.clearMark,
+        });
+      }
+      console.log(`[ongeki] 全曲: 一覧${rows.length}譜面 / 対象外${extra.length}譜面 / 定数DBに無い${noConst}`);
+    }
+  }
+
+  // 全曲取得分のジャケットは160pxのJPEGに縮小して同梱する（原寸のまま全曲分を送ると
+  // 1回の送信が巨大になりスマホで落ちるため → maimaiと同じ）。送信済みの分は送らない
+  const jackets = {};
+  if (extra.length) {
+    const toSmallJpeg = async (url) => {
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const bmp = await createImageBitmap(await res.blob());
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 160;
+      cv.getContext('2d').drawImage(bmp, 0, 0, 160, 160);
+      bmp.close?.();
+      return cv.toDataURL('image/jpeg', 0.85);
+    };
+    const sent = window.__grcJacketSent?.load('ongeki') ?? new Set();
+    const ids = [...new Set(extra.map((s) => s.jacketId).filter((id) => id && !sent.has(id)))];
+    let done = 0;
+    let next = 0;
+    const worker = async () => {
+      while (next < ids.length) {
+        const id = ids[next++];
+        try {
+          const du = await toSmallJpeg(`${location.origin}/ongeki-mobile/img/music/${id}.png`);
+          if (du) jackets[id] = du;
+        } catch (e) {
+          console.warn('[ongeki] ジャケット失敗:', id, e.message);
+        }
+        window.__grcProgress?.(`ジャケット取得中（全曲分）… ${++done}/${ids.length}`);
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    console.log(`[ongeki] 全曲分ジャケット: ${Object.keys(jackets).length}枚 / 未送信${ids.length}枚`);
   }
 
   // ---- ジャケット: URLパターンが未確定なので、最初の1曲で候補を試して当たったものを使う ----
@@ -196,11 +330,14 @@
     recent: strip(buckets.recent),
     platinum: strip(buckets.platinum),
   };
+  if (allOk) out.extra = extra;
+  if (Object.keys(jackets).length) out.jackets = jackets;
 
   // 簡易チェックサム（気休めの抑止。コードを読める人には偽造可能 → docs/specs.md）
   const sigOf = (o) => {
     const src = JSON.stringify([o.game, o.playerName, o.rating, o.fetchedAt,
-      ...['best', 'recent'].map((k) => (o[k] || []).map((s) => [s.title, s.difficulty, s.score, s.ratingValue]))
+      ...['best', 'recent', ...(o.extra ? ['extra'] : [])]
+        .map((k) => (o[k] || []).map((s) => [s.title, s.difficulty, s.score, s.ratingValue]))
     ]) + ':gekichumai-rating-card:v1';
     let h = 5381;
     for (let i = 0; i < src.length; i++) h = ((h * 33) ^ src.charCodeAt(i)) >>> 0;
