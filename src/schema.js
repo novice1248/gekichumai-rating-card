@@ -21,7 +21,9 @@
  * @property {string} fetchedAt - 取得日時 ISO8601
  * @property {SongEntry[]} best - ベスト枠（旧曲枠）。取れなければ空配列
  * @property {SongEntry[]} recent - 新曲枠 / リーセント枠。取れなければ空配列
- * @property {SongEntry[]} [extra] - 全曲取得（任意）で得た対象曲以外の譜面。定数表にだけ使う
+ * @property {SongEntry[]} [extra] - 全曲取得（任意）で得た対象曲以外の譜面。定数表・バージョン別・プレートに使う
+ * @property {boolean} [extraComplete] - extra が全難易度ぶん揃っているか。false ならプレート進捗は出さない
+ *   （無いデータは、揃ったときしか extra を送らなかった旧版のものなので揃っている扱い）
  * @property {string} toolVersion - 出力したブックマークレットのバージョン
  */
 

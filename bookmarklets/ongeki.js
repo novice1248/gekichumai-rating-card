@@ -15,7 +15,7 @@
   // （入口を対象曲ページに限ることで有料コース加入の確認を兼ねる → docs/specs.md）
   const wantAll = (await window.__grcAsk?.('ongeki-all', '取得する範囲を選んでください', [
     ['rating', 'レーティング対象曲のみ（速い）'],
-    ['all', '全曲も取得する（定数表用）'],
+    ['all', '全曲も取得する（定数表・バージョン別用）'],
   ])) === 'all';
   // 定数DBは24時間localStorageキャッシュ（reiwa.f5.si の「過度なリクエスト禁止」への配慮）
   const dbFetch = async (url) => {
@@ -139,6 +139,7 @@
         s.isConstant = true;
         s.constUnknown = !!(r.is_unknown ?? r.unknown);
         s._img = r.img;
+        s.version = r.version ?? null; // バージョン別の表で使う（maimaiと同じ）
         if (sec === 'platinum') {
           // 曲別PSレート = ☆数 × 定数² ÷ 1000
           s.ratingValue = Math.round((s.stars ?? 0) * r.const * r.const) / 1000;
@@ -155,7 +156,7 @@
   // ---- 全曲取得: 難易度ごとのスコア一覧を同一オリジンの隠しiframeで読む ----
   // fetchは /error/ に飛ばされるがiframeのページ遷移なら読める（maimaiと同じ）
   const extra = [];
-  let allOk = false;
+  let extraComplete = false;
   if (wantAll) {
     const DIFF_BY_NO = { 0: 'BASIC', 1: 'ADVANCED', 2: 'EXPERT', 3: 'MASTER', 10: 'LUNATIC' };
     const okDiffs = new Set();
@@ -205,12 +206,17 @@
       await readFrame(order[i]);
       await sleep(1200);
     }
-    // 1難易度でも欠けたら全曲取得は失敗扱い（欠けた難易度を「未プレイ」に見せないため）
-    allOk = !!dbMap && rows.length > 0 && order.every((d) => okDiffs.has(d));
-    if (!allOk) {
-      console.warn('[ongeki] 全曲取得に失敗（一覧またはDBが読めず）。対象曲のみ送ります');
-      window.__grcProgress?.('全曲取得に失敗しました。対象曲のみ送ります');
-    } else {
+    // 読めなかった難易度は1回だけ読み直す（1つ欠けただけで全ページを取り直させないため）
+    for (const dno of order.filter((d) => !okDiffs.has(d))) {
+      window.__grcProgress?.(`スコア一覧を読み直し中… ${DIFF_BY_NO[dno]}`);
+      await readFrame(dno);
+      await sleep(1200);
+    }
+    // 読めた難易度ぶんだけでも extra として送る（定数表・バージョン別に使える）。
+    // 全難易度が揃ったかは extraComplete で持ち、「未プレイ」を数える用途はそれが
+    // true のときだけに限る（欠けた難易度の達成済み譜面を未プレイに誤カウントしないため）
+    extraComplete = !!dbMap && rows.length > 0 && order.every((d) => okDiffs.has(d));
+    if (dbMap && rows.length > 0) {
       // 対象曲（ベスト・新曲枠）と重なる譜面は除く。プラチナ枠はTSの枠ではないので残す
       const inTarget = new Set([...buckets.best, ...buckets.recent].map((s) => `${normTitle(s.title)}|${d3(s.difficulty)}`));
       let noConst = 0;
@@ -231,11 +237,22 @@
           ratingValue: Math.round(tsRate(d.const, r.score, r.fullBell, r.clearMark) * 1000) / 1000,
           jacketUrl: null,
           jacketId: d.img ?? null,
+          version: d.version ?? null,
           fullBell: r.fullBell,
           clearMark: r.clearMark,
         });
       }
-      console.log(`[ongeki] 全曲: 一覧${rows.length}譜面 / 対象外${extra.length}譜面 / 定数DBに無い${noConst}`);
+      console.log(`[ongeki] 全曲: 一覧${rows.length}譜面 / 対象外${extra.length}譜面 / 定数DBに無い${noConst}` +
+        (extraComplete ? '' : ' / ⚠一部の難易度が未取得'));
+    }
+    if (!extraComplete) {
+      const missing = order.filter((d) => !okDiffs.has(d)).map((d) => DIFF_BY_NO[d]);
+      console.warn('[ongeki] 全曲取得は一部のみ。読めなかった難易度:', missing.join(', ') || '(定数DB取得失敗)');
+      const note = extra.length
+        ? `全曲取得は一部のみ（${missing.join('/') || '定数DB'}が未取得）。定数表・バージョン別には使えます`
+        : '全曲取得に失敗しました。対象曲のみ送ります';
+      window.__grcProgress?.(note);
+      window.__grcNote = note; // 完了の画面にも残す（進捗表示はすぐ上書きされる）
     }
   }
 
@@ -330,7 +347,10 @@
     recent: strip(buckets.recent),
     platinum: strip(buckets.platinum),
   };
-  if (allOk) out.extra = extra;
+  if (wantAll && extra.length) {
+    out.extra = extra;
+    out.extraComplete = extraComplete;
+  }
   if (Object.keys(jackets).length) out.jackets = jackets;
 
   // 簡易チェックサム（気休めの抑止。コードを読める人には偽造可能 → docs/specs.md）
