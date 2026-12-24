@@ -82,13 +82,20 @@ function ongekiPlatinum(count, topConst) {
 
 const NOW = '2026-08-04T12:00:00+09:00';
 
+// 全曲取得分に付く収録バージョン（定数DBの表記）。バージョン別の見え方を確認するため
+const MAIMAI_VERSIONS = ['でらっくす PRiSM PLUS', 'でらっくす BUDDiES', 'でらっくす FESTiVAL PLUS', 'でらっくす Splash', 'FiNALE', 'MURASAKi'];
+const ONGEKI_VERSIONS = ['Re:Fresh', 'bright MEMORY Act.2', 'R.E.D. PLUS', 'SUMMER'];
+const withVersion = (songs, versions) => songs.map((s, i) => ({ ...s, version: versions[(i * 5) % versions.length] }));
+const asExtra = (songs, versions) => withVersion(songs, versions).map((s, i) => ({ ...s, title: `${s.title} EX${i + 1}` }));
+
 export const MOCK_DATA = {
   maimai: {
     game: 'maimai', playerName: 'ＭＯＣＫ', rating: 15432, fetchedAt: NOW, toolVersion: 'mock',
-    best: maimaiSongs(35, 14.9, ['MASTER', 'MASTER', 'Re:MASTER', 'EXPERT']),
-    recent: maimaiSongs(15, 14.4, ['MASTER', 'Re:MASTER']),
-    // 全曲取得をした場合の対象外譜面（定数表でだけ使う）
-    extra: maimaiSongs(20, 14.6, ['MASTER', 'EXPERT']).map((s, i) => ({ ...s, title: `${s.title} EX${i + 1}` })),
+    best: withVersion(maimaiSongs(35, 14.9, ['MASTER', 'MASTER', 'Re:MASTER', 'EXPERT']), MAIMAI_VERSIONS),
+    recent: withVersion(maimaiSongs(15, 14.4, ['MASTER', 'Re:MASTER']), ['でらっくす PRiSM PLUS']),
+    // 全曲取得をした場合の対象外譜面（定数表・バージョン別・プレートで使う）
+    extra: asExtra(maimaiSongs(40, 14.6, ['MASTER', 'EXPERT']), MAIMAI_VERSIONS),
+    extraComplete: true,
   },
   chunithm: {
     game: 'chunithm', playerName: 'ＭＯＣＫ', rating: 16.52, fetchedAt: NOW, toolVersion: 'mock',
@@ -98,8 +105,10 @@ export const MOCK_DATA = {
   },
   ongeki: {
     game: 'ongeki', playerName: 'ＭＯＣＫ', rating: 20.123, fetchedAt: NOW, toolVersion: 'mock',
-    best: ongekiSongs(50, 14.6, ['LUNATIC', 'MASTER', 'EXPERT', 'MASTER']),
-    recent: ongekiSongs(10, 14.1, ['MASTER', 'EXPERT']),
+    best: withVersion(ongekiSongs(50, 14.6, ['LUNATIC', 'MASTER', 'EXPERT', 'MASTER']), ONGEKI_VERSIONS),
+    recent: withVersion(ongekiSongs(10, 14.1, ['MASTER', 'EXPERT']), ['Re:Fresh']),
     platinum: ongekiPlatinum(50, 14.5),
+    extra: asExtra(ongekiSongs(24, 14.3, ['MASTER', 'EXPERT']), ONGEKI_VERSIONS),
+    extraComplete: true,
   },
 };

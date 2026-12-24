@@ -74,7 +74,7 @@
   const wantAll = window.__grcAsk
     ? (await window.__grcAsk('maimai-all', '取得する範囲を選んでください', [
       ['rating', 'レーティング対象曲のみ（速い）'],
-      ['all', '全曲も取得する（定数表・プレート用）'],
+      ['all', '全曲も取得する（定数表・バージョン別・プレート用）'],
     ])) === 'all'
     : false;
 
@@ -211,6 +211,16 @@
       console.log(`[maimai] 難易度${dno}: マーク${n}件`);
       await sleep(1200);
     }
+    // 全曲取得で読めなかった難易度は1回だけ読み直す。1つでも欠けるとプレート進捗を
+    // 出せず、利用者が全ページ（数分）を最初から取り直すことになるため
+    if (wantAll) {
+      for (const dno of [0, 1, 2, 3, 4].filter((d) => !okDiffs.has(d))) {
+        window.__grcProgress?.(`スコア一覧を読み直し中… 難易度${dno + 1}/5`);
+        await readFrame(
+          `${location.origin}/maimai-mobile/record/musicGenre/search/?genre=99&diff=${dno}`, dno);
+        await sleep(1200);
+      }
+    }
     console.log('[maimai] スコア一覧のアイコン:', [...seenIcons].sort().join(', ') || '(なし)');
 
     let hit = 0;
@@ -246,16 +256,16 @@
   // ジャケットは各譜面に同梱せず jacketId だけ付け、画像は out.jackets にまとめる
   // （ツールへ送信済みの分は送らない → 統合版の __grcJacketSent）
   const extra = [];
-  // 一覧が1行も読めない／定数DBが無いときは全曲取得を失敗扱いにする
-  // （空のextraを送ると、プレート進捗が全譜面を未プレイとして数えてしまう）
-  // 1難易度でも欠けると、その難易度の達成済み譜面がプレート進捗で未プレイに数えられる
-  const allOk = wantAll && !!constMap && allRows.length > 0 && [0, 1, 2, 3, 4].every((d) => okDiffs.has(d));
-  if (wantAll && !allOk) {
-    console.warn('[maimai] 全曲取得に失敗（一覧またはDBが読めず）。対象曲のみ送ります');
-    window.__grcProgress?.('全曲取得に失敗しました。対象曲のみ送ります');
-  }
-  if (allOk) {
-    const DIFF_NAME = ['BASIC', 'ADVANCED', 'EXPERT', 'MASTER', 'Re:MASTER'];
+  const DIFF_NAME = ['BASIC', 'ADVANCED', 'EXPERT', 'MASTER', 'Re:MASTER'];
+  // 読めた難易度ぶんだけでも extra として送る（定数表・バージョン別に使える）。
+  // 全難易度が揃ったかは extraComplete で持たせ、プレート進捗はそれが true のときだけ出す。
+  // プレートは一覧に無い譜面を「未プレイ」と数えるので、1難易度でも欠けたデータで
+  // 数えると達成済み譜面を未プレイに誤カウントしてしまう。だから揃い具合を別に持つ。
+  // 一覧が1行も読めない／定数DBが無いときは extra 自体を送らない（空の extra を送ると
+  // 「全曲取得したが対象曲以外は未プレイ」と区別できない）
+  const extraBuilt = wantAll && !!constMap && allRows.length > 0;
+  const extraComplete = extraBuilt && [0, 1, 2, 3, 4].every((d) => okDiffs.has(d));
+  if (extraBuilt) {
     const targets = [...buckets.new, ...buckets.best];
     const inTarget = new Set(targets.map((s) => `${normTitle(s.title)}|${DIFF_NO[s.difficulty]}|${s._dx ? 1 : 0}`));
     const seen = new Set();
@@ -289,7 +299,17 @@
     }
     extra.sort((a, b) => b.level - a.level || b.score - a.score);
     console.log(`[maimai] 全曲: 一覧${allRows.length}行（DX${allRows.filter((r) => r.dx).length}）` +
-      ` / 対象外${extra.length}譜面 / 定数DBに無い${noConst}`);
+      ` / 対象外${extra.length}譜面 / 定数DBに無い${noConst}` +
+      (extraComplete ? '' : ' / ⚠一部の難易度が未取得（定数表には使えるがプレートは不可）'));
+  }
+  if (wantAll && !extraComplete) {
+    const missing = [0, 1, 2, 3, 4].filter((d) => !okDiffs.has(d)).map((d) => DIFF_NAME[d]);
+    console.warn('[maimai] 全曲取得は一部のみ。読めなかった難易度:', missing.join(', ') || '(定数DB取得失敗)');
+    const note = extraBuilt
+      ? `全曲取得は一部のみ（${missing.join('/') || '定数DB'}が未取得）。定数表・バージョン別には使えますが、プレートはもう一度取得が必要です`
+      : '全曲取得に失敗しました。対象曲のみ送ります';
+    window.__grcProgress?.(note);
+    window.__grcNote = note; // 完了の画面にも残す（進捗表示はすぐ上書きされる）
   }
 
   // ---- ジャケット（同一オリジンの公式画像→data URL） ----
@@ -366,7 +386,10 @@
     best: strip(buckets.best),
     recent: strip(buckets.new),
   };
-  if (allOk) out.extra = strip(extra);
+  if (extraBuilt) {
+    out.extra = strip(extra);
+    out.extraComplete = extraComplete; // プレート進捗は true のときだけ出す
+  }
   if (Object.keys(jackets).length) out.jackets = jackets;
 
   // 簡易チェックサム（気休めの抑止。コードを読める人には偽造可能 → docs/specs.md）
