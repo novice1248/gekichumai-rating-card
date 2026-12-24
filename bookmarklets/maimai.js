@@ -261,8 +261,11 @@
   // 全難易度が揃ったかは extraComplete で持たせ、プレート進捗はそれが true のときだけ出す。
   // プレートは一覧に無い譜面を「未プレイ」と数えるので、1難易度でも欠けたデータで
   // 数えると達成済み譜面を未プレイに誤カウントしてしまう。だから揃い具合を別に持つ。
-  const extraComplete = wantAll && !!constMap && allRows.length > 0 && [0, 1, 2, 3, 4].every((d) => okDiffs.has(d));
-  if (wantAll && constMap && allRows.length > 0) {
+  // 一覧が1行も読めない／定数DBが無いときは extra 自体を送らない（空の extra を送ると
+  // 「全曲取得したが対象曲以外は未プレイ」と区別できない）
+  const extraBuilt = wantAll && !!constMap && allRows.length > 0;
+  const extraComplete = extraBuilt && [0, 1, 2, 3, 4].every((d) => okDiffs.has(d));
+  if (extraBuilt) {
     const targets = [...buckets.new, ...buckets.best];
     const inTarget = new Set(targets.map((s) => `${normTitle(s.title)}|${DIFF_NO[s.difficulty]}|${s._dx ? 1 : 0}`));
     const seen = new Set();
@@ -302,7 +305,7 @@
   if (wantAll && !extraComplete) {
     const missing = [0, 1, 2, 3, 4].filter((d) => !okDiffs.has(d)).map((d) => DIFF_NAME[d]);
     console.warn('[maimai] 全曲取得は一部のみ。読めなかった難易度:', missing.join(', ') || '(定数DB取得失敗)');
-    const note = extra.length
+    const note = extraBuilt
       ? `全曲取得は一部のみ（${missing.join('/') || '定数DB'}が未取得）。定数表・バージョン別には使えますが、プレートはもう一度取得が必要です`
       : '全曲取得に失敗しました。対象曲のみ送ります';
     window.__grcProgress?.(note);
@@ -383,7 +386,7 @@
     best: strip(buckets.best),
     recent: strip(buckets.new),
   };
-  if (wantAll && extra.length) {
+  if (extraBuilt) {
     out.extra = strip(extra);
     out.extraComplete = extraComplete; // プレート進捗は true のときだけ出す
   }

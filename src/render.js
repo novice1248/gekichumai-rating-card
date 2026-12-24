@@ -1373,11 +1373,11 @@ const VERSION_ORDER = {
     'でらっくす UNiVERSE PLUS', 'でらっくす UNiVERSE', 'でらっくす Splash PLUS', 'でらっくす Splash',
     'でらっくす MAGiCAL', 'でらっくす PLUS', 'でらっくす',
     'FiNALE', 'MiLK PLUS', 'MiLK', 'MURASAKi PLUS', 'MURASAKi',
-    'PiNK PLUS', 'PiNK', 'ORANGE PLUS', 'ORANGE', 'GreeN PLUS', 'GreeN', 'PLUS',
+    'PiNK PLUS', 'PiNK', 'ORANGE PLUS', 'ORANGE', 'GreeN PLUS', 'GreeN', 'PLUS', '',
   ],
   ongeki: [
     'Re:Fresh Act.2', 'Re:Fresh', 'bright MEMORY Act.3', 'bright MEMORY Act.2', 'bright MEMORY Act.1',
-    'bright', 'R.E.D. PLUS', 'R.E.D.', 'SUMMER PLUS', 'SUMMER', 'PLUS',
+    'bright', 'R.E.D. PLUS', 'R.E.D.', 'SUMMER PLUS', 'SUMMER', 'PLUS', '',
   ],
   chunithm: [],
 };
@@ -1387,7 +1387,13 @@ function versionIndex(game, v) {
   return i >= 0 ? i : order.length + 1; // 並びに無い版は末尾へ
 }
 function shortVersion(game, v) {
-  if (game === 'maimai') return v.replace(/^でらっくす\s*/, '') || 'でらっくす';
+  // 定数DBは最初の版（無印）を空文字で持つ
+  if (v === '') return '無印';
+  if (game === 'maimai') {
+    // 「でらっくす」は長いので省く。省くと旧筐体の「PLUS」と同じ表記になる版はそのまま出す
+    const s = v.replace(/^でらっくす\s*/, '');
+    return s && s !== 'PLUS' ? s : v;
+  }
   return v;
 }
 /** 譜面（対象曲＋全曲取得分）を収録バージョンごとにまとめる。版を持たない譜面は除く。
@@ -1395,8 +1401,9 @@ function shortVersion(game, v) {
 export function versionGroups(data, degraded = false, range = {}) {
   const groups = new Map();
   for (const s of constTableSongs(data, range, degraded).songs) {
-    const v = typeof s.version === 'string' && s.version.trim() ? s.version.trim() : null;
-    if (!v) continue;
+    // 空文字は最初の版（無印）なので捨てない。版が分からない譜面（null等）だけ除く
+    if (typeof s.version !== 'string') continue;
+    const v = s.version.trim();
     if (!groups.has(v)) groups.set(v, { key: v, label: shortVersion(data.game, v), version: v, songs: [] });
     groups.get(v).songs.push(s);
   }
@@ -1494,9 +1501,7 @@ async function drawConstSection(ctx, W, y, game, data, sigState, range, groupBy 
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
     ctx.font = `600 14px ${FONT}`;
     ctx.textAlign = 'left';
-    ctx.fillText(groupBy === 'version'
-      ? `ほか${cut}譜面は省略（定数の低い順）`
-      : `ほか${cut}譜面は省略（定数の低い順。範囲を狭めると表示されます）`, ox, y + secH - 14);
+    ctx.fillText(`ほか${cut}譜面は省略（定数の低い順。範囲を狭めると表示されます）`, ox, y + secH - 14);
   }
   return y + secH;
 }
@@ -1750,10 +1755,11 @@ export async function renderCard(canvas, dataByGame, opts = {}) {
 
   // 定数表は枠の全曲を出すので、表示曲数の設定に関係なく全ジャケットを読む
   // 定数別とバージョン別は同じ表の描画を使い、まとめ方（groupBy）だけ変える。
-  // 定数の範囲は定数別だけに効かせる（バージョン別は版ごとに全部見せる）
+  // 定数の範囲はどちらにも効かせる。1枚に描ける譜面数に上限があるので、範囲で絞れないと
+  // 全曲取得した人のバージョン別は定数の高い譜面しか見られなくなる
   const isTable = layout === 'const' || layout === 'version';
   const groupBy = layout === 'version' ? 'version' : 'const';
-  const tableRange = layout === 'version' ? {} : range;
+  const tableRange = range;
   let songsByGame = null;
   if (isTable) {
     songsByGame = {};

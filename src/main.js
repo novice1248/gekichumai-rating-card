@@ -186,7 +186,7 @@ async function loadSongDb() {
 async function buildPlateView(mockOn) {
   const data = mockOn ? MOCK_DATA.maimai : state.maimai;
   if (!data) return { rows: [], message: 'maimaiのデータがありません' };
-  if (!data.extra || !data.extra.length) {
+  if (!data.extra) {
     return { rows: [], message: 'プレート進捗には全曲取得が必要です（ブックマーク実行時に「全曲も取得する」を選んでください）' };
   }
   // 全曲取得が一部の難易度しか取れていないデータは、欠けた難易度の達成済み譜面を
@@ -328,15 +328,13 @@ async function rerender() {
       ? `読み込み済み: ${loaded.join(', ')}` + (extraInfo.length ? `　｜　全曲取得: ${extraInfo.join(' / ')}` : '')
       : 'データ未読み込み（下の「初回セットアップ」からブックマークレットを登録して、各NETサイトで実行してください）';
   showRatingDiff(mockOn);
-  if (layout === 'const') {
+  if (layout === 'const' || layout === 'version') {
     const cut = Object.values(mockOn ? {} : state).filter(Boolean)
       .reduce((n, d) => n + constTableSongs(d, currentRange()).truncated, 0);
     if (cut) statusEl.textContent += `（範囲内の${cut}譜面は上限を超えたため省略。範囲を狭めると全部出ます）`;
   }
   if (!mockOn && (layout === 'const' || layout === 'version')) {
-    // バージョン別は定数の範囲で絞らないので、全譜面を対象に数える
-    const range = layout === 'version' ? {} : currentRange();
-    const miss = Object.values(state).filter(Boolean).reduce((n, d) => n + missingJacketIds(d, range).length, 0);
+    const miss = Object.values(state).filter(Boolean).reduce((n, d) => n + missingJacketIds(d).length, 0);
     if (miss) statusEl.textContent += `（表示中のジャケット${miss}枚は未取得。次に全曲取得したときに埋まります）`;
   }
 }
@@ -370,7 +368,7 @@ function syncLayoutControls(layout) {
   for (const b of document.querySelectorAll('#view-tabs button')) {
     b.setAttribute('aria-selected', String(b.dataset.view === currentView));
   }
-  document.getElementById('range-controls').hidden = layout !== 'const';
+  document.getElementById('range-controls').hidden = layout !== 'const' && layout !== 'version';
   document.getElementById('plate-controls').hidden = layout !== 'plate';
 }
 for (const b of document.querySelectorAll('#view-tabs button')) {
@@ -406,10 +404,10 @@ for (const b of document.querySelectorAll('#view-tabs button')) {
   ps.addEventListener('change', rerender);
 }
 
-/** 今の表（定数の範囲 range）で表示する全曲取得譜面のうち、ジャケットをまだ持っていないID */
-function missingJacketIds(data, range) {
+/** 今の定数の範囲で表示する全曲取得譜面のうち、ジャケットをまだ持っていないID */
+function missingJacketIds(data) {
   if (!data?.extra || sigStates[data.game] === 'invalid' || sigStates[data.game] === 'missing') return [];
-  const { songs } = constTableSongs(data, range);
+  const { songs } = constTableSongs(data, currentRange());
   const ids = new Set();
   for (const s of songs) if (s.jacketId && !s.jacketUrl && !jackets.has(s.jacketId)) ids.add(s.jacketId);
   return [...ids];
@@ -534,7 +532,10 @@ window.__card = {
   },
   async setOpts(opts) {
     for (const [k, v] of Object.entries(opts)) {
-      const el = document.getElementById(k);
+      // layout は表示の種類でタブとセレクトが分かれるので、合う方へ振り分ける
+      const tool = k === 'layout' && ['const', 'version', 'plate'].includes(v);
+      if (k === 'layout') currentView = tool ? 'tools' : 'card';
+      const el = document.getElementById(tool ? 'tool-layout' : k);
       if (el) el.type === 'checkbox' ? (el.checked = v) : (el.value = v);
     }
     await renderCard(canvas, state, currentOpts());

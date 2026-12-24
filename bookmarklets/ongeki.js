@@ -157,6 +157,8 @@
   // fetchは /error/ に飛ばされるがiframeのページ遷移なら読める（maimaiと同じ）
   const extra = [];
   let extraComplete = false;
+  // 一覧もDBも読めて extra を組み立てたか（空でも「全曲取得した」ことを伝えるために送る）
+  let extraBuilt = false;
   if (wantAll) {
     const DIFF_BY_NO = { 0: 'BASIC', 1: 'ADVANCED', 2: 'EXPERT', 3: 'MASTER', 10: 'LUNATIC' };
     const okDiffs = new Set();
@@ -215,8 +217,9 @@
     // 読めた難易度ぶんだけでも extra として送る（定数表・バージョン別に使える）。
     // 全難易度が揃ったかは extraComplete で持ち、「未プレイ」を数える用途はそれが
     // true のときだけに限る（欠けた難易度の達成済み譜面を未プレイに誤カウントしないため）
-    extraComplete = !!dbMap && rows.length > 0 && order.every((d) => okDiffs.has(d));
-    if (dbMap && rows.length > 0) {
+    extraBuilt = !!dbMap && rows.length > 0;
+    extraComplete = extraBuilt && order.every((d) => okDiffs.has(d));
+    if (extraBuilt) {
       // 対象曲（ベスト・新曲枠）と重なる譜面は除く。プラチナ枠はTSの枠ではないので残す
       const inTarget = new Set([...buckets.best, ...buckets.recent].map((s) => `${normTitle(s.title)}|${d3(s.difficulty)}`));
       let noConst = 0;
@@ -248,7 +251,7 @@
     if (!extraComplete) {
       const missing = order.filter((d) => !okDiffs.has(d)).map((d) => DIFF_BY_NO[d]);
       console.warn('[ongeki] 全曲取得は一部のみ。読めなかった難易度:', missing.join(', ') || '(定数DB取得失敗)');
-      const note = extra.length
+      const note = extraBuilt
         ? `全曲取得は一部のみ（${missing.join('/') || '定数DB'}が未取得）。定数表・バージョン別には使えます`
         : '全曲取得に失敗しました。対象曲のみ送ります';
       window.__grcProgress?.(note);
@@ -347,7 +350,7 @@
     recent: strip(buckets.recent),
     platinum: strip(buckets.platinum),
   };
-  if (wantAll && extra.length) {
+  if (extraBuilt) {
     out.extra = extra;
     out.extraComplete = extraComplete;
   }
