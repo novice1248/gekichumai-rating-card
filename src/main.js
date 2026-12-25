@@ -3,7 +3,7 @@ import { validateGameData, verifySignature } from './schema.js';
 import { MOCK_DATA } from './mock.js';
 import { GAME_META, recalcRating } from './tiers.js';
 import { constTableSongs, CT_MAX_SONGS } from './render.js';
-import { PLATES, GLOBAL_EXCLUDE as PLATE_EXCLUDED_TITLES, allPlateProgress, plateProgress, playedIndex, plateLabel } from './plates.js';
+import { PLATES, GLOBAL_EXCLUDE as PLATE_EXCLUDED_TITLES, allPlateProgress, plateLabel } from './plates.js';
 
 const state = { maimai: null, chunithm: null, ongeki: null };
 const sigStates = { maimai: null, chunithm: null, ongeki: null };
@@ -252,15 +252,21 @@ async function buildPlateView(mockOn) {
   }
   const rows = allPlateProgress(db, data);
   const sel = document.getElementById('plate-select').value;
-  let selected = null;
+  let pick = null;
   if (sel) {
     const [name, kind] = sel.split('|');
     const plate = PLATES.find((p) => p.name === name);
-    if (plate && plate.kinds.includes(kind)) {
-      const pr = plateProgress(db, playedIndex(data), plate, kind);
-      pr.remaining.sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
-      selected = { plate, kind, label: plateLabel(plate, kind), remaining: pr.remaining };
-    }
+    if (plate && plate.kinds.includes(kind)) pick = { plate, kind };
+  } else {
+    // 何も選んでいなければ、未達成でいちばん近いプレートの中身を出す
+    pick = rows.flatMap((r) => r.plate.kinds.map((kind) => ({ plate: r.plate, kind, left: r.kinds[kind].total - r.kinds[kind].done })))
+      .filter((e) => e.left > 0).sort((a, b) => a.left - b.left)[0] ?? null;
+  }
+  let selected = null;
+  if (pick) {
+    const pr = rows.find((r) => r.plate === pick.plate).kinds[pick.kind];
+    const remaining = [...pr.remaining].sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
+    selected = { plate: pick.plate, kind: pick.kind, label: plateLabel(pick.plate, pick.kind), remaining, byDiff: pr.byDiff };
   }
   return { rows, selected };
 }

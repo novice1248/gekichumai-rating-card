@@ -8,7 +8,8 @@
 
 import { GAME_META, tierOf, gekichumaiPower, formatSongRating, frameStats, isRainbowStar } from './tiers.js';
 import { rankOf, rankColor, formatScore } from './rank.js';
-import { KIND_RULES } from './plates.js';
+import { KIND_RULES, plateLabel } from './plates.js';
+const plateLabelOf = (e) => plateLabel(e.plate, e.kind);
 
 export const CARD_W = 1200;
 
@@ -1628,23 +1629,102 @@ async function drawConstTile(ctx, x, y, w, game, meta, song) {
 
 // ---------------------------------------------------------------- プレート進捗（maimai）
 
-// 全プレート×種類の残り譜面数の表と、選んだプレートの未達成譜面の一覧を描く。
+// 近いプレートを大きく、遠いものは小さくまとめ、選んだプレートは難易度ごとの進み具合と
+// 残り譜面のタイルで見せる（全プレートを同じ大きさで並べると、近い遠いが読み取れない）。
 // 達成状況の計算は src/plates.js。対象譜面の母数は定数DB（ツール側で取得）から取る
-const PL_ROW_H = 34;
-const PL_LIST_ROW_H = 26;
-const PL_LIST_MAX = 400;
+const PL_TOP_N = 6;
+const PL_CARD_H = 104;
+const PL_CARD_GAP = 10;
+const PL_CHIP_COLS = 6;
+const PL_CHIP_H = 44;
+const PL_DONE_COLS = 12;
+const PL_DONE_H = 30;
+const PL_BAR_H = 28;
+const PL_TILE_MAX = 360;
+const PL_HEAD_H = 34;
 
-function plateViewHeight(view) {
-  let h = 118 + 86 + 34 + view.rows.length * PL_ROW_H + 24;
-  if (view.selected) {
-    const n = Math.min(view.selected.remaining.length, PL_LIST_MAX);
-    h += 64 + Math.ceil(n / 2) * PL_LIST_ROW_H + (view.selected.remaining.length > PL_LIST_MAX ? 26 : 0);
-  }
-  if (view.message) h = 118 + 86 + 80;
-  return h + 48;
+/** 残り譜面をタイル用の曲データにする（未プレイは定数表の未プレイと同じ見た目になる） */
+function plateTileSong(c) {
+  return c.played
+    ? { ...c.played, level: c.level }
+    : { title: c.title, difficulty: c.difficulty, dx: c.dx, level: c.level, score: -1,
+        jacketUrl: null, jacketId: c.jacketId ?? null, unplayed: true };
 }
 
-function drawPlateView(ctx, W, H, dataByGame, view, { nameOverride, sigStates }) {
+export function plateTileSongs(view) {
+  return (view?.selected?.remaining ?? []).slice(0, PL_TILE_MAX).map(plateTileSong);
+}
+
+/** 表示する中身と各ブロックの高さ（高さの計算と描画で同じものを使う） */
+function plateSections(view, W) {
+  const entries = view.rows.flatMap((row) => row.plate.kinds.map((kind) => {
+    const pr = row.kinds[kind];
+    return { plate: row.plate, kind, pr, left: pr.total - pr.done };
+    // 定数DBに対象譜面が1つも無いプレートは、達成とも未達成とも言えないので出さない
+  })).filter((e) => e.pr.total > 0);
+  const done = entries.filter((e) => e.left === 0);
+  const open = entries.filter((e) => e.left > 0).sort((a, b) => a.left - b.left);
+  const top = open.slice(0, PL_TOP_N);
+  const rest = open.slice(PL_TOP_N);
+  const hDone = done.length ? PL_HEAD_H + Math.ceil(done.length / PL_DONE_COLS) * PL_DONE_H + 14 : 0;
+  const hTop = top.length ? PL_HEAD_H + Math.ceil(top.length / 2) * (PL_CARD_H + PL_CARD_GAP) + 10 : 0;
+  const hRest = rest.length ? PL_HEAD_H + Math.ceil(rest.length / PL_CHIP_COLS) * PL_CHIP_H + 14 : 0;
+
+  // 選んだプレートの残り譜面。難易度ごとに行を改める（定数表と同じ並べ方）
+  const tiles = [];
+  let hSel = 0;
+  let tilesH = 0;
+  const tileW = ctTileW(W);
+  if (view.selected) {
+    const right = W - GRID_SIDE * 2;
+    const pitch = tileW + CT_TITLE_H + CT_ROW_GAP;
+    let cy = 0;
+    splitByDifficulty(plateTileSongs(view)).forEach((songs, i) => {
+      if (i > 0) cy += pitch;
+      let cx = CT_LABEL_W;
+      tiles.push({ kind: 'label', x: 0, y: cy, difficulty: songs[0].difficulty });
+      for (const song of songs) {
+        if (cx + CT_GAP + tileW > right + 0.5) {
+          cy += pitch;
+          cx = CT_LABEL_W;
+        }
+        tiles.push({ kind: 'tile', x: cx + CT_GAP, y: cy, song });
+        cx += CT_GAP + tileW;
+      }
+    });
+    tilesH = tiles.length ? cy + pitch : 0;
+    const cut = view.selected.remaining.length > PL_TILE_MAX ? 26 : 0;
+    hSel = 16 + 44 + view.selected.byDiff.length * PL_BAR_H + 18 + tilesH + cut;
+  }
+  return { done, top, rest, hDone, hTop, hRest, tiles, tileW, tilesH, hSel };
+}
+
+function plateViewHeight(view, W) {
+  if (view.message) return 118 + 86 + 80 + 48;
+  const s = plateSections(view, W);
+  return 118 + 86 + s.hDone + s.hTop + s.hRest + s.hSel + 48;
+}
+
+function drawPlateBar(ctx, x, y, w, h, ratio, color) {
+  ctx.fillStyle = 'rgba(255,255,255,0.1)';
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, w * Math.max(0, Math.min(1, ratio)), h);
+}
+
+function drawPlateHead(ctx, x, y, text, sub = '') {
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.font = `800 14px ${FONT}`;
+  ctx.fillText(text, x + 8, y + 8);
+  if (sub) {
+    const tw = ctx.measureText(text).width;
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.font = `600 12px ${FONT}`;
+    ctx.fillText(sub, x + 8 + tw + 10, y + 10);
+  }
+}
+
+async function drawPlateView(ctx, W, H, dataByGame, view, { nameOverride, sigStates }) {
   drawBaseBackground(ctx, W, H);
   drawHeader(ctx, W, dataByGame, nameOverride);
   const data = dataByGame.maimai;
@@ -1662,112 +1742,151 @@ function drawPlateView(ctx, W, H, dataByGame, view, { nameOverride, sigStates })
     return;
   }
 
-  // 表の見出し
-  const nameW = 90;
-  const kinds = ['極', '将', '神', '舞舞'];
-  const colW = (w - nameW) / kinds.length;
+  const s = plateSections(view, W);
+  const isSel = (e) => view.selected && view.selected.plate === e.plate && view.selected.kind === e.kind;
   let ty = y + 86;
-  ctx.fillStyle = 'rgba(255,255,255,0.5)';
-  ctx.font = `800 13px ${FONT}`;
-  ctx.fillText('PLATE', x + 8, ty + 8);
-  kinds.forEach((k, i) => {
-    ctx.fillText(`${k}（${KIND_RULES[k].label}）`, x + nameW + i * colW + 8, ty + 8);
-  });
-  ty += 34;
 
-  for (const row of view.rows) {
-    ctx.fillStyle = 'rgba(255,255,255,0.04)';
-    ctx.fillRect(x, ty + 2, w, PL_ROW_H - 4);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `800 18px ${FONT}`;
-    ctx.fillText(row.plate.name, x + 14, ty + 8);
-    kinds.forEach((k, i) => {
-      const cx = x + nameW + i * colW + 8;
-      const pr = row.kinds[k];
-      if (!pr) {
-        ctx.fillStyle = 'rgba(255,255,255,0.2)';
-        ctx.font = `600 13px ${FONT}`;
-        ctx.fillText('—', cx, ty + 10);
-        return;
-      }
-      const left = pr.total - pr.done;
-      const isSel = view.selected && view.selected.plate === row.plate && view.selected.kind === k;
-      // 進捗バー
-      const bw = colW - 24;
-      ctx.fillStyle = 'rgba(255,255,255,0.08)';
-      ctx.fillRect(cx, ty + PL_ROW_H - 10, bw, 4);
-      ctx.fillStyle = left === 0 ? '#ffd54f' : '#00bcd4';
-      ctx.fillRect(cx, ty + PL_ROW_H - 10, pr.total ? bw * (pr.done / pr.total) : 0, 4);
-      ctx.font = `italic 800 16px ${NUM_FONT}`;
-      if (left === 0 && pr.total > 0) {
-        ctx.fillStyle = '#ffd54f';
-        ctx.fillText('達成', cx, ty + 6);
-      } else {
-        ctx.fillStyle = isSel ? '#7ee8fa' : '#ffffff';
-        ctx.fillText(`残り${left}`, cx, ty + 6);
-      }
-      ctx.fillStyle = 'rgba(255,255,255,0.45)';
-      ctx.font = `600 11px ${NUM_FONT}`;
-      ctx.textAlign = 'right';
-      ctx.fillText(`${pr.done}/${pr.total}`, cx + bw, ty + 9);
+  if (s.done.length) {
+    drawPlateHead(ctx, x, ty, `達成済み ${s.done.length}`);
+    ty += PL_HEAD_H;
+    const cw = w / PL_DONE_COLS;
+    s.done.forEach((e, i) => {
+      const cx = x + (i % PL_DONE_COLS) * cw;
+      const cy = ty + Math.floor(i / PL_DONE_COLS) * PL_DONE_H;
+      ctx.fillStyle = 'rgba(255,213,79,0.14)';
+      ctx.fillRect(cx + 2, cy + 2, cw - 4, PL_DONE_H - 4);
+      ctx.fillStyle = '#ffd54f';
+      ctx.font = `800 15px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(plateLabelOf(e), cx + cw / 2, cy + 7);
       ctx.textAlign = 'left';
-      if (isSel) {
+    });
+    ty += Math.ceil(s.done.length / PL_DONE_COLS) * PL_DONE_H + 14;
+  }
+
+  if (s.top.length) {
+    drawPlateHead(ctx, x, ty, '近いプレート', '残り譜面の少ない順');
+    ty += PL_HEAD_H;
+    const cw = (w - PL_CARD_GAP) / 2;
+    s.top.forEach((e, i) => {
+      const cx = x + (i % 2) * (cw + PL_CARD_GAP);
+      const cy = ty + Math.floor(i / 2) * (PL_CARD_H + PL_CARD_GAP);
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fillRect(cx, cy, cw, PL_CARD_H);
+      if (isSel(e)) {
         ctx.strokeStyle = '#7ee8fa';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(cx - 6, ty + 2, colW - 6, PL_ROW_H - 4);
+        ctx.lineWidth = 2;
+        ctx.strokeRect(cx + 1, cy + 1, cw - 2, PL_CARD_H - 2);
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `800 26px ${FONT}`;
+      ctx.fillText(plateLabelOf(e), cx + 16, cy + 12);
+      const lw = ctx.measureText(plateLabelOf(e)).width;
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.font = `600 12px ${FONT}`;
+      ctx.fillText(KIND_RULES[e.kind].label, cx + 16 + lw + 10, cy + 24);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#7ee8fa';
+      ctx.font = `italic 900 34px ${NUM_FONT}`;
+      ctx.fillText(String(e.left), cx + cw - 16, cy + 8);
+      const nw = ctx.measureText(String(e.left)).width;
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.font = `700 13px ${FONT}`;
+      ctx.fillText('残り', cx + cw - 16 - nw - 6, cy + 26);
+      ctx.textAlign = 'left';
+      drawPlateBar(ctx, cx + 16, cy + 54, cw - 32, 8, e.pr.total ? e.pr.done / e.pr.total : 0, '#00bcd4');
+      // 難易度ごとの残り（次にどの難易度をやるかが分かる）
+      let dx = cx + 16;
+      for (const d of e.pr.byDiff) {
+        const left = d.total - d.done;
+        const st = diffStyleOf(d.difficulty);
+        ctx.fillStyle = left ? st.color : 'rgba(255,255,255,0.3)';
+        ctx.font = `800 12px ${NUM_FONT}`;
+        ctx.fillText(st.label, dx, cy + 76);
+        const w1 = ctx.measureText(st.label).width;
+        ctx.fillStyle = left ? '#ffffff' : 'rgba(255,255,255,0.3)';
+        ctx.font = `700 13px ${NUM_FONT}`;
+        const t = left ? String(left) : '済';
+        ctx.fillText(t, dx + w1 + 5, cy + 75);
+        dx += w1 + 5 + ctx.measureText(t).width + 16;
       }
     });
-    ty += PL_ROW_H;
+    ty += Math.ceil(s.top.length / 2) * (PL_CARD_H + PL_CARD_GAP) + 10;
+  }
+
+  if (s.rest.length) {
+    drawPlateHead(ctx, x, ty, 'そのほか');
+    ty += PL_HEAD_H;
+    const cw = w / PL_CHIP_COLS;
+    s.rest.forEach((e, i) => {
+      const cx = x + (i % PL_CHIP_COLS) * cw;
+      const cy = ty + Math.floor(i / PL_CHIP_COLS) * PL_CHIP_H;
+      ctx.fillStyle = 'rgba(255,255,255,0.04)';
+      ctx.fillRect(cx + 2, cy + 2, cw - 4, PL_CHIP_H - 4);
+      if (isSel(e)) {
+        ctx.strokeStyle = '#7ee8fa';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(cx + 2, cy + 2, cw - 4, PL_CHIP_H - 4);
+      }
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.font = `800 15px ${FONT}`;
+      ctx.fillText(plateLabelOf(e), cx + 12, cy + 9);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.font = `700 13px ${NUM_FONT}`;
+      ctx.fillText(`残り${e.left}`, cx + cw - 12, cy + 11);
+      ctx.textAlign = 'left';
+      drawPlateBar(ctx, cx + 12, cy + PL_CHIP_H - 12, cw - 24, 3, e.pr.total ? e.pr.done / e.pr.total : 0, '#00bcd4');
+    });
+    ty += Math.ceil(s.rest.length / PL_CHIP_COLS) * PL_CHIP_H + 14;
   }
 
   if (!view.selected) return;
-  // 選んだプレートの未達成譜面（未プレイ含む）。定数の高い順
   const sel = view.selected;
-  ty += 24;
+  ty += 16;
   const headText = `${sel.label} まで残り ${sel.remaining.length} 譜面`;
   ctx.fillStyle = '#ffffff';
-  ctx.font = `800 20px ${FONT}`;
+  ctx.font = `800 22px ${FONT}`;
   ctx.fillText(headText, x + 8, ty);
   const headW = ctx.measureText(headText).width;
   ctx.fillStyle = 'rgba(255,255,255,0.5)';
   ctx.font = `600 13px ${FONT}`;
-  ctx.fillText(`（条件: ${KIND_RULES[sel.kind].label}・未プレイ含む）`, x + 8 + headW + 12, ty + 6);
-  ty += 40;
-  const list = sel.remaining.slice(0, PL_LIST_MAX);
-  const half = Math.ceil(list.length / 2);
-  const colWL = w / 2;
-  list.forEach((c, i) => {
-    const cx = x + (i < half ? 0 : colWL) + 8;
-    const cy = ty + (i < half ? i : i - half) * PL_LIST_ROW_H;
-    const diff = diffStyleOf(c.difficulty);
-    ctx.fillStyle = diff.color;
-    ctx.font = `800 12px ${NUM_FONT}`;
-    ctx.fillText(diff.label, cx, cy + 4);
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.fillText(`${c.level != null ? c.level.toFixed(1) : '?'}${c.levelUnknown ? '?' : ''}`, cx + 40, cy + 4);
-    ctx.fillStyle = c.dx ? '#ffb84d' : '#7fb8ff';
-    ctx.font = `800 10px ${NUM_FONT}`;
-    ctx.fillText(c.dx ? 'DX' : 'STD', cx + 80, cy + 5);
-    ctx.fillStyle = 'rgba(255,255,255,0.92)';
-    ctx.font = `600 13px ${FONT}`;
-    ctx.fillText(truncate(ctx, c.title, colWL - 250), cx + 112, cy + 3);
-    // 現状（未プレイ／スコア＋マーク）
+  ctx.fillText(`条件: ${KIND_RULES[sel.kind].label}　暗いタイルは未プレイ`, x + 8 + headW + 14, ty + 8);
+  ty += 44;
+
+  // 難易度ごとの進み具合
+  for (const d of sel.byDiff) {
+    const st = diffStyleOf(d.difficulty);
+    const left = d.total - d.done;
+    ctx.fillStyle = st.color;
+    ctx.font = `800 14px ${NUM_FONT}`;
+    ctx.fillText(st.label, x + 8, ty + 5);
+    drawPlateBar(ctx, x + 70, ty + 7, w - 70 - 190, 10, d.total ? d.done / d.total : 0, left ? st.color : '#ffd54f');
     ctx.textAlign = 'right';
-    ctx.font = `600 12px ${NUM_FONT}`;
-    if (!c.played) {
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
-      ctx.fillText('未プレイ', cx + colWL - 24, cy + 4);
-    } else {
-      const marks = [c.played.comboMark, c.played.syncMark].filter(Boolean).join(' ');
-      ctx.fillStyle = 'rgba(255,255,255,0.7)';
-      ctx.fillText(`${c.played.score.toFixed(4)}%${marks ? ' ' + marks : ''}`, cx + colWL - 24, cy + 4);
-    }
-    ctx.textAlign = 'left';
-  });
-  if (sel.remaining.length > PL_LIST_MAX) {
+    ctx.fillStyle = left ? '#ffffff' : '#ffd54f';
+    ctx.font = `800 14px ${NUM_FONT}`;
+    ctx.fillText(left ? `残り${left}` : '達成', x + w - 8, ty + 4);
     ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.font = `600 12px ${FONT}`;
-    ctx.fillText(`ほか ${sel.remaining.length - PL_LIST_MAX} 譜面`, x + 8, ty + half * PL_LIST_ROW_H + 6);
+    ctx.font = `600 12px ${NUM_FONT}`;
+    ctx.fillText(`${d.done}/${d.total}`, x + w - 90, ty + 6);
+    ctx.textAlign = 'left';
+    ty += PL_BAR_H;
+  }
+  ty += 18;
+
+  const meta = GAME_META.maimai;
+  for (const it of s.tiles) {
+    if (it.kind === 'label') {
+      const st = diffStyleOf(it.difficulty);
+      drawConstLabel(ctx, x + it.x, ty + it.y, CT_LABEL_W, s.tileW, st.label, st.color);
+    } else {
+      await drawConstTile(ctx, x + it.x, ty + it.y, s.tileW, 'maimai', meta, it.song);
+    }
+  }
+  if (sel.remaining.length > PL_TILE_MAX) {
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.font = `600 13px ${FONT}`;
+    ctx.fillText(`ほか ${sel.remaining.length - PL_TILE_MAX} 譜面（定数の低い順に省略）`, x + 8, ty + s.tilesH + 4);
   }
 }
 
@@ -1809,13 +1928,15 @@ export async function renderCard(canvas, dataByGame, opts = {}) {
       if (dataByGame[g]) songsByGame[g] = constTableSongs(dataByGame[g], tableRange, isDegraded(opts.sigStates?.[g])).songs;
     }
   }
+  // プレートは選んだプレートの残り譜面のジャケットだけ読む
+  if (layout === 'plate') songsByGame = { maimai: plateTileSongs(opts.plateView) };
   await Promise.all([preloadJackets(dataByGame, bestCount, songsByGame), preloadLogos()]);
 
   const { W: gridW, cols } = gridLayoutOf(bestCount, dataByGame);
   const W = layout === 'grid' ? gridW : CARD_W;
   const H = layout === 'grid' ? gridTotalHeight(dataByGame, bestCount, W, cols)
     : isTable ? ctTotalHeight(dataByGame, W, opts.sigStates, tableRange, groupBy)
-      : layout === 'plate' ? plateViewHeight(opts.plateView ?? { rows: [], message: 'データがありません' })
+      : layout === 'plate' ? plateViewHeight(opts.plateView ?? { rows: [], message: 'データがありません' }, W)
         : SUMMARY_H;
   // キャンバスの1辺の上限（約32,000px）を超えないよう、縦に長いときは解像度を下げる
   // iOS Safari のcanvasは面積（約16.7M px）が上限で、超えると何も描かれない
@@ -1828,7 +1949,7 @@ export async function renderCard(canvas, dataByGame, opts = {}) {
   ctx.textBaseline = 'top';
 
   if (layout === 'plate') {
-    drawPlateView(ctx, W, H, dataByGame, opts.plateView ?? { rows: [], message: 'データがありません' },
+    await drawPlateView(ctx, W, H, dataByGame, opts.plateView ?? { rows: [], message: 'データがありません' },
       { nameOverride, sigStates: opts.sigStates });
   } else if (isTable) {
     await drawConstTable(ctx, W, H, dataByGame, { nameOverride, sigStates: opts.sigStates, range: tableRange, groupBy });
