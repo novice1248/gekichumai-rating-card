@@ -59,7 +59,14 @@
           <option value="hq">高画質（PNG）</option>
         </select>
       </span>
-      <span class="opt">機種
+      <span class="opt tool-only" hidden>機種
+        <select id="tool-game">
+          <option value="maimai" selected>maimai</option>
+          <option value="chunithm">チュウニズム</option>
+          <option value="ongeki">オンゲキ</option>
+        </select>
+      </span>
+      <span class="opt card-only">機種
         <label><input type="checkbox" id="game-maimai" checked />maimai</label>
         <label><input type="checkbox" id="game-chunithm" checked />チュウニズム</label>
         <label><input type="checkbox" id="game-ongeki" checked />オンゲキ</label>
@@ -86,6 +93,7 @@
             style="width:64px;background:#1a2140;border:1px solid #3d4670;border-radius:6px;color:#e8ebf2;padding:4px 6px;" />
         </span>
       </span>
+      <span class="opt" id="unplayed-controls" hidden><label><input type="checkbox" id="show-unplayed" />未プレイも出す</label></span>
       <span class="opt" id="plate-controls" hidden>一覧を出すプレート
         <select id="plate-select"><option value="">（表のみ）</option></select>
       </span>

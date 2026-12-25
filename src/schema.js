@@ -69,6 +69,8 @@ export function validateGameData(data) {
   // 曲エントリの型検証。jacketUrlはdata:image限定
   // （postMessage経由で外部URLを注入されると、描画時に外部サーバーへ
   //   画像リクエストが飛ぶ／CORS汚染でPNG書き出しが壊れるため）
+  // unplayed はツールが描画のときだけ定数DBから足す欄。外から来たものを描かない
+  delete data.unplayed;
   if (data.extra != null && !Array.isArray(data.extra)) {
     return { ok: false, error: 'extra が配列ではありません' };
   }

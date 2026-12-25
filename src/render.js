@@ -975,7 +975,7 @@ async function drawGrid(ctx, W, H, dataByGame, { bestCount, cols, showScore, nam
 }
 
 /** 機種セクションの背景・見出し・レーティング（グリッドと定数表で共通） */
-function drawSectionChrome(ctx, W, y, secH, game, data, sigState) {
+function drawSectionChrome(ctx, W, y, secH, game, data, sigState, showStats = true) {
   const meta = GAME_META[game];
   const x = GRID_SIDE;
   const w = W - GRID_SIDE * 2;
@@ -1007,7 +1007,8 @@ function drawSectionChrome(ctx, W, y, secH, game, data, sigState) {
 
   drawGameTag(ctx, x + 14, y + 18, game, meta, 30);
 
-  drawFrameStats(ctx, x + 250, y + 22, game, data, 'left');
+  // 枠の平均はレーティングカードの情報。定数表・バージョン別・プレートでは出さない
+  if (showStats) drawFrameStats(ctx, x + 250, y + 22, game, data, 'left');
 
   const tier = tierOf(meta.tiers, data.rating);
   const isRainbow = tier.color === null;
@@ -1250,15 +1251,14 @@ async function drawTile(ctx, x, y, w, game, meta, song, index, showScore, mode, 
 // ---------------------------------------------------------------- 定数表
 
 // 対象曲を譜面定数ごとにまとめ、定数ラベル→ジャケット（スコアを重ねる）の順に流し込む。
-// 対象曲だけだと1定数あたり数曲しかないため、1定数1行にすると横が空いて縦に間延びする。
-// そこで複数の定数を同じ行に詰め、収まらない定数だけ次の行へ折り返す。
 // データの入口はレーティング対象曲ページのみ。全曲取得（任意）もそこから始めた実行に限る（→ docs/specs.md）。
 // プラチナ枠はスコアの意味が違う（PS）ので混ぜない
 const CT_LABEL_W = 70;
 const CT_GAP = 8;
 const CT_TITLE_H = 18;
 const CT_ROW_GAP = 8;
-const CT_COLS = 9;
+const CT_COLS = 12;
+const CT_MAX_ROWS = 160;
 
 function ctTileW(W, groupBy = 'const') {
   const avail = W - GRID_SIDE * 2;
@@ -1278,28 +1278,40 @@ function ctLayout(data, W, degraded, range, groupBy = 'const') {
     cx = 0;
     cy += pitch;
   };
+  let cutRows = 0;
   for (const g of groupsOf(data, degraded, range, groupBy)) {
-    const need = labelW + g.songs.length * (CT_GAP + tileW);
-    // 今の行に収まらず、改行すれば1行に収まるグループは分割しない
-    if (cx > 0 && cx + need > right && need <= right) newline();
-    if (cx > 0 && cx + labelW + CT_GAP + tileW > right) newline();
+    // 行数にも上限を置く。グループと難易度ごとに行を改めるので、広い範囲を選ぶと譜面数の
+    // 上限より先に縦が伸びきり、画像全体が縮小されて読めなくなる
+    if (cy / pitch >= CT_MAX_ROWS) {
+      cutRows += g.songs.length;
+      continue;
+    }
+    // グループ（定数・版）ごとに行を改め、その中も難易度ごとに行を分ける（上の難易度が先）。
+    // 前のグループの続きから次が始まると、どのタイルがどのラベルのものか追いにくい
+    if (cx > 0) newline();
     items.push({ kind: 'label', x: cx, y: cy, label: g.label });
     cx += labelW;
-    for (const song of g.songs) {
-      if (cx + CT_GAP + tileW > right + 0.5) {
+    splitByDifficulty(g.songs).forEach((songs, i) => {
+      if (i > 0) {
         newline();
-        cx = labelW; // 折り返しはラベル列の右から続ける
+        cx = labelW;
       }
-      items.push({ kind: 'tile', x: cx + CT_GAP, y: cy, song });
-      cx += CT_GAP + tileW;
-    }
-    cx += CT_GAP * 2; // グループの切れ目を少し空ける
+      for (const song of songs) {
+        if (cx + CT_GAP + tileW > right + 0.5) {
+          newline();
+          cx = labelW; // 折り返しはラベル列の右から続ける
+        }
+        items.push({ kind: 'tile', x: cx + CT_GAP, y: cy, song });
+        cx += CT_GAP + tileW;
+      }
+    });
   }
-  return { items, tileW, labelW, height: items.length ? cy + pitch : 0 };
+
+  return { items, tileW, labelW, height: items.length ? cy + pitch : 0, cutRows };
 }
 
 // 1枚に描く譜面の上限（キャンバスの最大サイズを超えないため。定数の高い順に残す）
-export const CT_MAX_SONGS = 600;
+export const CT_MAX_SONGS = 1000;
 
 /**
  * 定数表に載せる譜面。対象曲（ベスト枠・新曲枠）と全曲取得の対象外譜面（extra）を合わせ、
@@ -1310,7 +1322,8 @@ export const CT_MAX_SONGS = 600;
  */
 export function constTableSongs(data, range = {}, degraded = false) {
   const targets = [...(data.best ?? []), ...(data.recent ?? [])];
-  const extra = degraded ? [] : (data.extra ?? []);
+  // unplayed は「未プレイも出す」のときにツールが定数DBから足す譜面（score は -1）
+  const extra = degraded ? [] : [...(data.extra ?? []), ...(data.unplayed ?? [])];
   const lv = (s) => (typeof s.level === 'number' ? s.level : 0);
   // 検証NGのデータは定数を整数Lvに落として見せる方針なので、小数の定数で絞ると
   // 範囲を動かして定数を逆算できてしまう。範囲は無視して対象曲を全部出す
@@ -1331,6 +1344,18 @@ export function constTableSongs(data, range = {}, degraded = false) {
 
 /** 定数表の譜面を譜面定数の降順にまとめる。
  *  チェックサム不一致のデータは定数を出さず整数Lvでまとめる（→ docs/specs.md） */
+// 難易度の並び（上の難易度が先）。機種ごとの最上位（Re:MASTER / ULTIMA / LUNATIC）は同じ段に置く
+const DIFF_ORDER = { 'Re:MASTER': 0, ULTIMA: 0, LUNATIC: 0, MASTER: 1, EXPERT: 2, ADVANCED: 3, BASIC: 4 };
+/** 譜面を難易度ごとに分ける（グループ内の並び順は保つ） */
+function splitByDifficulty(songs) {
+  const m = new Map();
+  for (const s of songs) {
+    if (!m.has(s.difficulty)) m.set(s.difficulty, []);
+    m.get(s.difficulty).push(s);
+  }
+  return [...m.entries()].sort((a, b) => (DIFF_ORDER[a[0]] ?? 9) - (DIFF_ORDER[b[0]] ?? 9)).map(([, v]) => v);
+}
+
 export function constGroups(data, degraded = false, range = {}) {
   const groups = new Map();
   for (const s of constTableSongs(data, range, degraded).songs) {
@@ -1427,8 +1452,8 @@ function ctLabelW(groupBy) {
 // 上限で切った譜面があるときの注記の高さ（表が範囲を網羅していると誤解させない）
 const CT_NOTE_H = 30;
 function ctSectionHeight(d, W, degraded, range, groupBy = 'const') {
-  const h = ctLayout(d, W, degraded, range, groupBy).height;
-  const cut = constTableSongs(d, range, degraded).truncated;
+  const { height: h, cutRows } = ctLayout(d, W, degraded, range, groupBy);
+  const cut = constTableSongs(d, range, degraded).truncated + cutRows;
   // バージョン別で中身が空のとき（全曲取得していない等）は注記の分の高さを確保する
   const emptyNote = groupBy === 'version' && h === 0 ? CT_NOTE_H : 0;
   return 86 + h + 4 + (cut ? CT_NOTE_H : 0) + emptyNote;
@@ -1478,9 +1503,9 @@ async function drawConstSection(ctx, W, y, game, data, sigState, range, groupBy 
   const meta = GAME_META[game];
   const degraded = isDegraded(sigState);
   const secH = ctSectionHeight(data, W, degraded, range, groupBy);
-  drawSectionChrome(ctx, W, y, secH, game, data, sigState);
+  drawSectionChrome(ctx, W, y, secH, game, data, sigState, false);
 
-  const { items, tileW, labelW } = ctLayout(data, W, degraded, range, groupBy);
+  const { items, tileW, labelW, cutRows } = ctLayout(data, W, degraded, range, groupBy);
   const ox = GRID_SIDE;
   const oy = y + 86;
   for (const it of items) {
@@ -1496,12 +1521,12 @@ async function drawConstSection(ctx, W, y, game, data, sigState, range, groupBy 
       ? 'チュウニズムのバージョン別は未対応です'
       : 'バージョン別に出せる譜面がありません。ブックマークレットで取得し直してください（「全曲も取得する」を選ぶと全曲が出ます）', ox, oy);
   }
-  const cut = constTableSongs(data, range, degraded).truncated;
+  const cut = constTableSongs(data, range, degraded).truncated + cutRows;
   if (cut) {
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
     ctx.font = `600 14px ${FONT}`;
     ctx.textAlign = 'left';
-    ctx.fillText(`ほか${cut}譜面は省略（定数の低い順。範囲を狭めると表示されます）`, ox, y + secH - 14);
+    ctx.fillText(`ほか${cut}譜面は省略（範囲を狭めると表示されます）`, ox, y + secH - 14);
   }
   return y + secH;
 }
@@ -1556,6 +1581,23 @@ async function drawConstTile(ctx, x, y, w, game, meta, song) {
   ctx.stroke();
   ctx.restore();
 
+  if (song.unplayed) {
+    // 未プレイはプレイ済みと一目で区別できるよう、全体を暗くしてスコアの代わりに印を出す
+    ctx.save();
+    roundRectPath(ctx, x, y, w, w, 6);
+    ctx.fillStyle = 'rgba(8,10,22,0.62)';
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = `700 ${Math.round(w * 0.17)}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('未プレイ', x + w / 2, y + w - Math.round(w * 0.17) - 10);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = `600 11px ${FONT}`;
+    ctx.fillText(truncate(ctx, song.title, w), x, y + w + 4);
+    return;
+  }
   drawMarkChips(ctx, x - 3, y + 5, song, 10);
 
   // スコア（ランク色。SSS+は虹）
@@ -1608,7 +1650,7 @@ function drawPlateView(ctx, W, H, dataByGame, view, { nameOverride, sigStates })
   const data = dataByGame.maimai;
   const y = 118;
   const secH = H - y - 48;
-  if (data) drawSectionChrome(ctx, W, y, secH, 'maimai', data, sigStates?.maimai);
+  if (data) drawSectionChrome(ctx, W, y, secH, 'maimai', data, sigStates?.maimai, false);
   const x = GRID_SIDE;
   const w = W - GRID_SIDE * 2;
   ctx.textBaseline = 'top';

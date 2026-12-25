@@ -13,7 +13,9 @@ root = Path(__file__).resolve().parent.parent / 'bookmarklets'
 # 全曲取得のジャケットの送信済み記録（NETサイト側のlocalStorage）。ツールが保存を
 # 確認したIDだけ記録し、次回からは送らない。ツール側の保管庫IDが変わったら
 # （保存データを消した等）記録を捨てて送り直す
-JACKET_JS = r'''  window.__grcJacketSent = {
+JACKET_JS = r'''  // 前の実行（同じページで別の範囲を取った等）の取り直し関数を残さない
+  window.__grcRefetchJackets = null;
+  window.__grcJacketSent = {
     key: (game) => "grc-jackets-sent:" + game,
     load(game) {
       try {
@@ -129,17 +131,42 @@ out = (
     '    window.__grcNote = null;\n'
     '    note.style.cssText = "color:#ffd27a;font-size:13px;line-height:1.6;padding:0 24px;text-align:center;";\n'
     '    ov.append(msg, ...(note.textContent ? [note] : []), btn, alt, closeB);\n'
+    '    // 送信の状態は開いたタブをまたいで1つ（自動送信の後にボタンを押しても二重に進めない）\n'
+    '    let saved = false;\n'
+    '    let refetchP = null;\n'
     '    // 送信の実体。auto=1で開いたタブは保存後に自分で閉じる（タブが残らない）\n'
     '    const startSend = (auto) => {\n'
     '      const w = window.open(`${TOOL_ORIGIN}/?receive=1${auto ? "&auto=1" : ""}`, "grc-tool");\n'
     '      if (!w) return false;\n'
-    '      let saved = false;\n'
     '      let toolStore = null;\n'
     '      const onMsg = (e) => {\n'
     '        if (e.origin !== TOOL_ORIGIN) return;\n'
-    '        if (e.data === "grc-ready" && !saved) w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);\n'
-    '        // ツールのジャケット保管庫ID（保存の直前に届く）\n'
+    '        // ツールのジャケット保管庫ID（受信準備の合図の前と、保存の直前に届く）\n'
     '        if (e.data?.type === "grc-store") toolStore = e.data.storeId ?? null;\n'
+    '        if (e.data === "grc-ready" && !saved) {\n'
+    '          // 取り直しの最中に開かれたタブには、取り直しが済んでから送る\n'
+    '          if (refetchP) { refetchP.then(() => { if (!saved) w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN); }); return; }\n'
+    '          const S = window.__grcJacketSent;\n'
+    '          const refetch = window.__grcRefetchJackets;\n'
+    '          // 送信済みの記録が別の保管庫のものなら、その記録を信じて飛ばした分がツールに無い。\n'
+    '          // ツールのタブを閉じてこのページを表に戻し、取り直してから送り直す\n'
+    '          // （裏に回ったタブはスマホだと止められ、取り直しが終わらない）\n'
+    '          if (refetch && S && toolStore && S.load(out.game).size && S.storeId(out.game) !== toolStore) {\n'
+    '            window.__grcRefetchJackets = null;\n'
+    '            window.removeEventListener("message", onMsg);\n'
+    '            try { w.close(); } catch {}\n'
+    '            refetchP = refetch((d, n) => { msg.textContent = `ジャケットを取り直し中… ${d}/${n}（このページを開いたままにしてください）`; })\n'
+    '              .then((j) => { if (Object.keys(j).length) out.jackets = j; })\n'
+    '              .catch(() => {})\n'
+    '              .then(() => {\n'
+    '                refetchP = null;\n'
+    '                if (saved || startSend(true)) return;\n'
+    '                msg.textContent = "ジャケットを取り直しました。「カードを開いて送る」を押してください";\n'
+    '              });\n'
+    '            return;\n'
+    '          }\n'
+    '          w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);\n'
+    '        }\n'
     '        if (e.data === "grc-saved" && !saved) {\n'
     '          saved = true;\n'
     '          window.removeEventListener("message", onMsg);\n'
