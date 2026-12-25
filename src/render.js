@@ -1258,6 +1258,7 @@ const CT_GAP = 8;
 const CT_TITLE_H = 18;
 const CT_ROW_GAP = 8;
 const CT_COLS = 12;
+const CT_MAX_ROWS = 160;
 
 function ctTileW(W, groupBy = 'const') {
   const avail = W - GRID_SIDE * 2;
@@ -1277,7 +1278,14 @@ function ctLayout(data, W, degraded, range, groupBy = 'const') {
     cx = 0;
     cy += pitch;
   };
+  let cutRows = 0;
   for (const g of groupsOf(data, degraded, range, groupBy)) {
+    // 行数にも上限を置く。グループと難易度ごとに行を改めるので、広い範囲を選ぶと譜面数の
+    // 上限より先に縦が伸びきり、画像全体が縮小されて読めなくなる
+    if (cy / pitch >= CT_MAX_ROWS) {
+      cutRows += g.songs.length;
+      continue;
+    }
     // グループ（定数・版）ごとに行を改め、その中も難易度ごとに行を分ける（上の難易度が先）。
     // 前のグループの続きから次が始まると、どのタイルがどのラベルのものか追いにくい
     if (cx > 0) newline();
@@ -1299,7 +1307,7 @@ function ctLayout(data, W, degraded, range, groupBy = 'const') {
     });
   }
 
-  return { items, tileW, labelW, height: items.length ? cy + pitch : 0 };
+  return { items, tileW, labelW, height: items.length ? cy + pitch : 0, cutRows };
 }
 
 // 1枚に描く譜面の上限（キャンバスの最大サイズを超えないため。定数の高い順に残す）
@@ -1444,8 +1452,8 @@ function ctLabelW(groupBy) {
 // 上限で切った譜面があるときの注記の高さ（表が範囲を網羅していると誤解させない）
 const CT_NOTE_H = 30;
 function ctSectionHeight(d, W, degraded, range, groupBy = 'const') {
-  const h = ctLayout(d, W, degraded, range, groupBy).height;
-  const cut = constTableSongs(d, range, degraded).truncated;
+  const { height: h, cutRows } = ctLayout(d, W, degraded, range, groupBy);
+  const cut = constTableSongs(d, range, degraded).truncated + cutRows;
   // バージョン別で中身が空のとき（全曲取得していない等）は注記の分の高さを確保する
   const emptyNote = groupBy === 'version' && h === 0 ? CT_NOTE_H : 0;
   return 86 + h + 4 + (cut ? CT_NOTE_H : 0) + emptyNote;
@@ -1497,7 +1505,7 @@ async function drawConstSection(ctx, W, y, game, data, sigState, range, groupBy 
   const secH = ctSectionHeight(data, W, degraded, range, groupBy);
   drawSectionChrome(ctx, W, y, secH, game, data, sigState, false);
 
-  const { items, tileW, labelW } = ctLayout(data, W, degraded, range, groupBy);
+  const { items, tileW, labelW, cutRows } = ctLayout(data, W, degraded, range, groupBy);
   const ox = GRID_SIDE;
   const oy = y + 86;
   for (const it of items) {
@@ -1513,12 +1521,12 @@ async function drawConstSection(ctx, W, y, game, data, sigState, range, groupBy 
       ? 'チュウニズムのバージョン別は未対応です'
       : 'バージョン別に出せる譜面がありません。ブックマークレットで取得し直してください（「全曲も取得する」を選ぶと全曲が出ます）', ox, oy);
   }
-  const cut = constTableSongs(data, range, degraded).truncated;
+  const cut = constTableSongs(data, range, degraded).truncated + cutRows;
   if (cut) {
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
     ctx.font = `600 14px ${FONT}`;
     ctx.textAlign = 'left';
-    ctx.fillText(`ほか${cut}譜面は省略（定数の低い順。範囲を狭めると表示されます）`, ox, y + secH - 14);
+    ctx.fillText(`ほか${cut}譜面は省略（範囲を狭めると表示されます）`, ox, y + secH - 14);
   }
   return y + secH;
 }

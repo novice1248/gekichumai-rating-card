@@ -156,11 +156,13 @@ function initRangeFromData() {
   if (!consts.length) return;
   // 全曲取得した人は譜面が1枚の上限を超えるので、上限に収まる定数までを初期の下限にする
   // （最低の定数から出すと、開いた時点で大半が「上限を超えたため省略」になる）
-  const tools = { maimai: 'maimai', chunithm: 'chunithm', ongeki: 'ongeki' }[document.getElementById('tool-game').value];
-  const own = (state[tools] ? [state[tools]] : [])
-    .flatMap((d) => [...(d.best ?? []), ...(d.recent ?? []), ...(d.extra ?? [])])
-    .filter((s) => s.isConstant && typeof s.level === 'number').map((s) => s.level).sort((a, b) => b - a);
-  const floor = own.length > CT_MAX_SONGS ? Math.floor(own[CT_MAX_SONGS - 1]) + 1 : Math.floor(Math.min(...consts));
+  // 定数表は1機種ずつ出すので機種ごとに数え、どの機種を選んでも収まる下限にする
+  const floors = Object.values(state).filter(Boolean).map((d) => {
+    const own = [...(d.best ?? []), ...(d.recent ?? []), ...(d.extra ?? [])]
+      .filter((s) => s.isConstant && typeof s.level === 'number').map((s) => s.level).sort((a, b) => b - a);
+    return own.length > CT_MAX_SONGS ? Math.floor(own[CT_MAX_SONGS - 1]) + 1 : 0;
+  });
+  const floor = Math.max(...floors) || Math.floor(Math.min(...consts));
   document.getElementById('range-min').value = floor.toFixed(1);
   document.getElementById('range-max').value = Math.max(...consts).toFixed(1);
 }
@@ -307,6 +309,26 @@ let currentView = 'card';
 try {
   if (localStorage.getItem(VIEW_KEY) === 'tools') currentView = 'tools';
 } catch { /* 覚えていなければカードから始める */ }
+// 定数表などで選ぶ機種。覚えた機種にデータが無ければ、データのある機種に寄せる
+// （maimai を持たない人が開くと空の表になるため）
+const TOOL_GAME_KEY = 'grc-tool-game';
+function syncToolGame() {
+  const sel = document.getElementById('tool-game');
+  // この画面で選び直した後は、データの無い機種でもそのまま（勝手に戻さない）
+  if (sel.dataset.touched) return;
+  let want = null;
+  try {
+    want = localStorage.getItem(TOOL_GAME_KEY);
+  } catch { /* 覚えていなければ既定のまま */ }
+  if (want && state[want]) sel.value = want;
+  else if (!state[sel.value]) sel.value = Object.keys(state).find((g) => state[g]) ?? sel.value;
+}
+document.getElementById('tool-game').addEventListener('change', (e) => {
+  e.target.dataset.touched = '1';
+  try {
+    localStorage.setItem(TOOL_GAME_KEY, e.target.value);
+  } catch { /* 覚えられなくても切り替えはできる */ }
+});
 function effectiveLayout() {
   return document.getElementById(currentView === 'tools' ? 'tool-layout' : 'layout').value;
 }
@@ -348,6 +370,7 @@ async function rerender() {
   rendering = true;
   // モック表示中は実データに触れず、表示だけ差し替える（保存データは常に無傷）
   const mockOn = document.getElementById('mock-toggle')?.checked;
+  if (!mockOn) syncToolGame();
   const layout = effectiveLayout();
   syncLayoutControls(layout);
   try {
@@ -653,6 +676,7 @@ document.getElementById('clear-saved').addEventListener('click', async () => {
 const ALLOWED_SENDERS = ['maimaidx.jp', 'chunithm-net.com', 'ongeki-net.com'];
 // 接尾辞比較（endsWith）だと evilmaimaidx.jp のような別ドメインが通るため、
 // ホスト名の完全一致またはサブドメイン一致で判定する
+const NET_ORIGINS = ['https://maimaidx.jp', 'https://new.chunithm-net.com', 'https://ongeki-net.com'];
 const isAllowedOrigin = (origin) => {
   try {
     const { hostname } = new URL(origin);
@@ -723,7 +747,7 @@ window.addEventListener('message', async (e) => {
 if (location.search.includes('receive=1')) {
   statusEl.textContent = 'NETサイトからのデータを受信しています…';
   // 開いた側（NETページ）に受信準備完了を伝える。相手のオリジンは機種により
-  // 異なるため '*' で送るが、内容は合図の文字列のみでデータは含まない
+  // 異なるため合図は '*' で送る（合図の文字列のみでデータは含まない）
   if (window.opener) {
     let tries = 0;
     const timer = setInterval(() => {
@@ -731,7 +755,8 @@ if (location.search.includes('receive=1')) {
       // 保管庫IDを見て、送信済みの記録が今の保管庫のものかを確かめる
       if (!storeIdSettled) return;
       try {
-        window.opener.postMessage({ type: 'grc-store', storeId: jacketStoreId() }, '*');
+        // 保管庫IDはブラウザごとに固定の値なので、NETサイトにだけ届くよう宛先を絞る
+        for (const o of NET_ORIGINS) window.opener.postMessage({ type: 'grc-store', storeId: jacketStoreId() }, o);
         window.opener.postMessage('grc-ready', '*');
       } catch { /* openerが閉じられたら止まるだけ */ }
       if (++tries > 20) clearInterval(timer);

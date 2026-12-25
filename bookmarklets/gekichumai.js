@@ -104,32 +104,37 @@
     window.__grcNote = null;
     note.style.cssText = "color:#ffd27a;font-size:13px;line-height:1.6;padding:0 24px;text-align:center;";
     ov.append(msg, ...(note.textContent ? [note] : []), btn, alt, closeB);
+    // 送信の状態は開いたタブをまたいで1つ（自動送信の後にボタンを押しても二重に進めない）
+    let saved = false;
+    let refetchP = null;
     // 送信の実体。auto=1で開いたタブは保存後に自分で閉じる（タブが残らない）
     const startSend = (auto) => {
       const w = window.open(`${TOOL_ORIGIN}/?receive=1${auto ? "&auto=1" : ""}`, "grc-tool");
       if (!w) return false;
-      let saved = false;
-      let refetching = false;
       let toolStore = null;
       const onMsg = (e) => {
         if (e.origin !== TOOL_ORIGIN) return;
         // ツールのジャケット保管庫ID（受信準備の合図の前と、保存の直前に届く）
         if (e.data?.type === "grc-store") toolStore = e.data.storeId ?? null;
-        if (e.data === "grc-ready" && !saved && !refetching) {
+        if (e.data === "grc-ready" && !saved) {
+          // 取り直しの最中に開かれたタブには、取り直しが済んでから送る
+          if (refetchP) { refetchP.then(() => { if (!saved) w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN); }); return; }
           const S = window.__grcJacketSent;
           const refetch = window.__grcRefetchJackets;
           // 送信済みの記録が別の保管庫のものなら、その記録を信じて飛ばした分がツールに無い。
-          // 取り直してから送る（合図は数秒で止むので、取り直しが済んだら合図を待たずに送る）
+          // ツールのタブを閉じてこのページを表に戻し、取り直してから送り直す
+          // （裏に回ったタブはスマホだと止められ、取り直しが終わらない）
           if (refetch && S && toolStore && S.load(out.game).size && S.storeId(out.game) !== toolStore) {
-            refetching = true;
             window.__grcRefetchJackets = null;
-            refetch((d, n) => { msg.textContent = `ジャケットを取り直し中… ${d}/${n}`; })
+            window.removeEventListener("message", onMsg);
+            try { w.close(); } catch {}
+            refetchP = refetch((d, n) => { msg.textContent = `ジャケットを取り直し中… ${d}/${n}（このページを開いたままにしてください）`; })
               .then((j) => { if (Object.keys(j).length) out.jackets = j; })
               .catch(() => {})
-              .finally(() => {
-                refetching = false;
-                msg.textContent = "送信中…";
-                w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);
+              .then(() => {
+                refetchP = null;
+                if (saved || startSend(true)) return;
+                msg.textContent = "ジャケットを取り直しました。「カードを開いて送る」を押してください";
               });
             return;
           }
