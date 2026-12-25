@@ -611,8 +611,16 @@
 
   // ---- ベスト枠30・新曲枠20 ----
   const DIFF_BY_INPUT = { 0: 'BASIC', 1: 'ADVANCED', 2: 'EXPERT', 3: 'MASTER', 4: 'ULTIMA' };
+  // 対象曲の欄の後ろに「レーティング候補曲」（枠に入っていない次点10曲）の欄が続く。
+  // 候補まで読むと対象曲が40曲になり、レートの検算もカードの枠も狂う。
+  // 候補は別の囲みに入っているので、最初の譜面と同じ囲みのものだけ読む
+  const frameBoxes = (doc) => {
+    const all = [...doc.querySelectorAll('.musiclist_box')];
+    const frame = all[0]?.closest('form')?.parentElement;
+    return frame ? all.filter((b) => b.closest('form')?.parentElement === frame) : all;
+  };
   const parseList = (doc) =>
-    [...doc.querySelectorAll('.musiclist_box')].map((b) => ({
+    frameBoxes(doc).map((b) => ({
       title: b.querySelector('.music_title')?.textContent.trim() ?? '',
       difficulty:
         DIFF_BY_INPUT[b.querySelector('input[name="diff"]')?.value] ??
