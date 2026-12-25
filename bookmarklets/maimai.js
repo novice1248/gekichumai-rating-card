@@ -334,22 +334,32 @@
   const jackets = {};
   if (extra.length) {
     const sent = window.__grcJacketSent?.load('maimai') ?? new Set();
-    const ids = [...new Set(extra.map((s) => s.jacketId).filter((id) => id && !sent.has(id)))];
-    let done = 0;
-    let next = 0;
-    const worker = async () => {
-      while (next < ids.length) {
-        const id = ids[next++];
-        try {
-          const du = await toSmallJpeg(`${location.origin}/maimai-mobile/img/Music/${id}.png`);
-          if (du) jackets[id] = du;
-        } catch (e) {
-          console.warn('[maimai] ジャケット失敗:', id, e.message);
+    const allIds = [...new Set(extra.map((s) => s.jacketId).filter(Boolean))];
+    const ids = allIds.filter((id) => !sent.has(id));
+    const fetchJackets = async (list, onProgress) => {
+      let done = 0;
+      let next = 0;
+      const worker = async () => {
+        while (next < list.length) {
+          const id = list[next++];
+          try {
+            const du = await toSmallJpeg(`${location.origin}/maimai-mobile/img/Music/${id}.png`);
+            if (du) jackets[id] = du;
+          } catch (e) {
+            console.warn('[maimai] ジャケット失敗:', id, e.message);
+          }
+          onProgress(++done, list.length);
         }
-        window.__grcProgress?.(`ジャケット取得中（全曲分）… ${++done}/${ids.length}`);
-      }
+      };
+      await Promise.all([worker(), worker(), worker()]);
     };
-    await Promise.all([worker(), worker(), worker()]);
+    await fetchJackets(ids, (d, n) => window.__grcProgress?.(`ジャケット取得中（全曲分）… ${d}/${n}`));
+    // 送信済みの記録が今のツールの保管庫のものかは、送る直前まで分からない。食い違って
+    // いたら（ツール側の保存が消えた等）、送信側がこれを呼んで飛ばした分を取り直す
+    window.__grcRefetchJackets = async (onProgress) => {
+      await fetchJackets(allIds.filter((id) => !jackets[id]), onProgress);
+      return jackets;
+    };
     console.log(`[maimai] 全曲分ジャケット: ${Object.keys(jackets).length}枚 / 未送信${ids.length}枚`);
   }
   {

@@ -2,8 +2,8 @@ import { renderCard } from './render.js';
 import { validateGameData, verifySignature } from './schema.js';
 import { MOCK_DATA } from './mock.js';
 import { GAME_META, recalcRating } from './tiers.js';
-import { constTableSongs } from './render.js';
-import { PLATES, allPlateProgress, plateProgress, playedIndex, plateLabel } from './plates.js';
+import { constTableSongs, CT_MAX_SONGS } from './render.js';
+import { PLATES, GLOBAL_EXCLUDE as PLATE_EXCLUDED_TITLES, allPlateProgress, plateProgress, playedIndex, plateLabel } from './plates.js';
 
 const state = { maimai: null, chunithm: null, ongeki: null };
 const sigStates = { maimai: null, chunithm: null, ongeki: null };
@@ -90,6 +90,7 @@ function jacketStoreId(reset = false) {
   }
 }
 let jacketsLoaded = null;
+let storeIdSettled = false;
 async function idbLoadJackets() {
   try {
     const db = await idbOpen();
@@ -153,34 +154,78 @@ function initRangeFromData() {
     .flatMap((d) => [...(d.best ?? []), ...(d.recent ?? []), ...(d.extra ?? [])])
     .filter((s) => s.isConstant && typeof s.level === 'number').map((s) => s.level);
   if (!consts.length) return;
-  document.getElementById('range-min').value = Math.floor(Math.min(...consts)).toFixed(1);
+  // 全曲取得した人は譜面が1枚の上限を超えるので、上限に収まる定数までを初期の下限にする
+  // （最低の定数から出すと、開いた時点で大半が「上限を超えたため省略」になる）
+  const tools = { maimai: 'maimai', chunithm: 'chunithm', ongeki: 'ongeki' }[document.getElementById('tool-game').value];
+  const own = (state[tools] ? [state[tools]] : [])
+    .flatMap((d) => [...(d.best ?? []), ...(d.recent ?? []), ...(d.extra ?? [])])
+    .filter((s) => s.isConstant && typeof s.level === 'number').map((s) => s.level).sort((a, b) => b - a);
+  const floor = own.length > CT_MAX_SONGS ? Math.floor(own[CT_MAX_SONGS - 1]) + 1 : Math.floor(Math.min(...consts));
+  document.getElementById('range-min').value = floor.toFixed(1);
   document.getElementById('range-max').value = Math.max(...consts).toFixed(1);
 }
 
 // プレートの母数に使う定数DB（全譜面・収録バージョン付き）。24時間キャッシュ
-const SONG_DB_URL = 'https://reiwa.f5.si/maimai_record.json';
-let songDb = null;
-let songDbLoading = null;
-async function loadSongDb() {
-  if (songDb) return songDb;
-  if (songDbLoading) return songDbLoading;
-  songDbLoading = (async () => {
-    const KEY = 'grc-db-cache:' + SONG_DB_URL;
+const SONG_DB_URLS = {
+  maimai: 'https://reiwa.f5.si/maimai_record.json',
+  ongeki: 'https://reiwa.f5.si/ongeki_record.json',
+};
+const songDbs = {};
+const songDbLoading = {};
+async function loadSongDb(game = 'maimai') {
+  if (songDbs[game]) return songDbs[game];
+  if (songDbLoading[game]) return songDbLoading[game];
+  songDbLoading[game] = (async () => {
+    const KEY = 'grc-db-cache:' + SONG_DB_URLS[game];
     try {
       const c = JSON.parse(localStorage.getItem(KEY) ?? 'null');
-      if (c && Date.now() - c.t < 24 * 3600 * 1000) return (songDb = c.d);
+      if (c && Date.now() - c.t < 24 * 3600 * 1000) return (songDbs[game] = c.d);
     } catch { /* 取り直す */ }
-    const d = await (await fetch(SONG_DB_URL)).json();
+    const d = await (await fetch(SONG_DB_URLS[game])).json();
     try {
       localStorage.setItem(KEY, JSON.stringify({ t: Date.now(), d }));
     } catch { /* 容量超過なら都度取得 */ }
-    return (songDb = d);
+    return (songDbs[game] = d);
   })();
   try {
-    return await songDbLoading;
+    return await songDbLoading[game];
   } finally {
-    songDbLoading = null;
+    songDbLoading[game] = null;
   }
+}
+
+// ---- 未プレイの譜面（定数表・バージョン別の「未プレイも出す」） ----
+const UNPLAYED_DIFF = {
+  BAS: 'BASIC', ADV: 'ADVANCED', EXP: 'EXPERT', MAS: 'MASTER', REMAS: 'Re:MASTER', LUN: 'LUNATIC',
+};
+const normKey = (t) => (t ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+/** 定数DBにあって手元のデータに無い譜面。maimai は STD/DX を別譜面として数える */
+function unplayedSongs(game, data, db) {
+  const keyOf = (title, difficulty, dx) => `${normKey(title)}|${difficulty}|${game === 'maimai' && dx ? 1 : 0}`;
+  const played = new Set(
+    [...(data.best ?? []), ...(data.recent ?? []), ...(data.platinum ?? []), ...(data.extra ?? [])]
+      .map((s) => keyOf(s.title, s.difficulty, s.dx)));
+  const out = [];
+  for (const r of db) {
+    const difficulty = UNPLAYED_DIFF[r.diff];
+    if (!difficulty || typeof r.const !== 'number' || !(r.const > 0)) continue;
+    if (game === 'maimai' && PLATE_EXCLUDED_TITLES.has(r.title)) continue;
+    if (played.has(keyOf(r.title, difficulty, r.is_dx))) continue;
+    out.push({
+      title: r.title, difficulty, level: r.const, isConstant: true, constUnknown: !!(r.is_unknown ?? r.unknown),
+      score: -1, ratingValue: 0, jacketUrl: null, jacketId: r.img ?? null, dx: !!r.is_dx,
+      version: r.version ?? null, unplayed: true,
+    });
+  }
+  return out;
+}
+/** 未プレイを足せない理由（足せるなら null） */
+function unplayedBlocker(game, data) {
+  if (!SONG_DB_URLS[game]) return 'チュウニズムの未プレイ表示は未対応です';
+  // 全曲取得が欠けたデータで数えると、プレイ済みの譜面を未プレイと出してしまう
+  if (!data?.extra || data.extraComplete === false) return '未プレイの表示には、全難易度がそろった全曲取得が必要です';
+  if (sigStates[game] === 'invalid' || sigStates[game] === 'missing') return 'データの検証に失敗したため、未プレイは表示できません';
+  return null;
 }
 
 async function buildPlateView(mockOn) {
@@ -251,6 +296,9 @@ bc?.addEventListener('message', async (e) => {
 
 let rendering = false;
 let pending = false;
+// 直近の描画に渡したデータ（未プレイを足した写し）と、未プレイを出せなかった理由
+let viewState = state;
+let unplayedNote = '';
 
 // 画面はタブで2つに分ける。カードの操作欄に定数表・プレートの設定を混ぜないため。
 // 描画するレイアウトは、今のタブのセレクトから決まる
@@ -261,6 +309,13 @@ try {
 } catch { /* 覚えていなければカードから始める */ }
 function effectiveLayout() {
   return document.getElementById(currentView === 'tools' ? 'tool-layout' : 'layout').value;
+}
+
+/** 定数表・バージョン別・プレートは1機種ずつ出す（プレートは maimai だけ）。カードのタブでは null */
+function toolGames() {
+  if (currentView !== 'tools') return null;
+  const g = effectiveLayout() === 'plate' ? 'maimai' : document.getElementById('tool-game').value;
+  return { maimai: g === 'maimai', chunithm: g === 'chunithm', ongeki: g === 'ongeki' };
 }
 
 function currentOpts() {
@@ -275,7 +330,7 @@ function currentOpts() {
     })(),
     showScore: document.getElementById('show-score').checked,
     nameOverride: document.getElementById('name-override').value,
-    games: {
+    games: toolGames() ?? {
       maimai: document.getElementById('game-maimai').checked,
       chunithm: document.getElementById('game-chunithm').checked,
       ongeki: document.getElementById('game-ongeki').checked,
@@ -305,7 +360,23 @@ async function rerender() {
         sigStates: { maimai: 'valid', chunithm: 'valid', ongeki: 'valid' },
       });
     } else {
-      await renderCard(canvas, state, { ...currentOpts(), plateView });
+      viewState = state;
+      unplayedNote = '';
+      const isTable = layout === 'const' || layout === 'version';
+      if (isTable && document.getElementById('show-unplayed').checked) {
+        const g = document.getElementById('tool-game').value;
+        unplayedNote = state[g] ? unplayedBlocker(g, state[g]) ?? '' : '';
+        if (state[g] && !unplayedNote) {
+          try {
+            const unplayed = unplayedSongs(g, state[g], await loadSongDb(g));
+            // 保存データには混ぜず、描画に渡す写しにだけ足す
+            viewState = { ...state, [g]: { ...state[g], unplayed } };
+          } catch {
+            unplayedNote = '楽曲DBの取得に失敗しました。時間をおいて再度お試しください';
+          }
+        }
+      }
+      await renderCard(canvas, viewState, { ...currentOpts(), plateView });
     }
   } finally {
     rendering = false;
@@ -329,12 +400,16 @@ async function rerender() {
       : 'データ未読み込み（下の「初回セットアップ」からブックマークレットを登録して、各NETサイトで実行してください）';
   showRatingDiff(mockOn);
   if (layout === 'const' || layout === 'version') {
-    const cut = Object.values(mockOn ? {} : state).filter(Boolean)
-      .reduce((n, d) => n + constTableSongs(d, currentRange()).truncated, 0);
+    const shown = currentOpts().games;
+    const cut = Object.entries(mockOn ? {} : viewState).filter(([g, d]) => d && shown[g])
+      .reduce((n, [, d]) => n + constTableSongs(d, currentRange()).truncated, 0);
     if (cut) statusEl.textContent += `（範囲内の${cut}譜面は上限を超えたため省略。範囲を狭めると全部出ます）`;
   }
   if (!mockOn && (layout === 'const' || layout === 'version')) {
-    const miss = Object.values(state).filter(Boolean).reduce((n, d) => n + missingJacketIds(d).length, 0);
+    const shown = currentOpts().games;
+    const miss = Object.entries(state).filter(([g, d]) => d && shown[g])
+      .reduce((n, [, d]) => n + missingJacketIds(d).length, 0);
+    if (unplayedNote) statusEl.textContent += `（${unplayedNote}）`;
     if (miss) statusEl.textContent += `（表示中のジャケット${miss}枚は未取得。次に全曲取得したときに埋まります）`;
   }
 }
@@ -369,7 +444,10 @@ function syncLayoutControls(layout) {
     b.setAttribute('aria-selected', String(b.dataset.view === currentView));
   }
   document.getElementById('range-controls').hidden = layout !== 'const' && layout !== 'version';
+  document.getElementById('unplayed-controls').hidden = layout !== 'const' && layout !== 'version';
   document.getElementById('plate-controls').hidden = layout !== 'plate';
+  // プレートは maimai だけなので、機種の選択は意味を持たない
+  document.getElementById('tool-game').disabled = layout === 'plate';
 }
 for (const b of document.querySelectorAll('#view-tabs button')) {
   b.addEventListener('click', () => {
@@ -516,7 +594,7 @@ document.getElementById('download').addEventListener('click', async () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 });
 
-for (const id of ['layout', 'tool-layout', 'show-best', 'best-count', 'show-score', 'name-override',
+for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'show-best', 'best-count', 'show-score', 'name-override',
   'game-maimai', 'game-chunithm', 'game-ongeki']) {
   document.getElementById(id).addEventListener('change', rerender);
 }
@@ -649,7 +727,11 @@ if (location.search.includes('receive=1')) {
   if (window.opener) {
     let tries = 0;
     const timer = setInterval(() => {
+      // 保管庫IDが決まる（空なら作り直す）まで合図を出さない。NET側は合図の前に届いた
+      // 保管庫IDを見て、送信済みの記録が今の保管庫のものかを確かめる
+      if (!storeIdSettled) return;
       try {
+        window.opener.postMessage({ type: 'grc-store', storeId: jacketStoreId() }, '*');
         window.opener.postMessage('grc-ready', '*');
       } catch { /* openerが閉じられたら止まるだけ */ }
       if (++tries > 20) clearInterval(timer);
@@ -663,6 +745,7 @@ if (location.search.includes('receive=1')) {
   await jacketsLoaded;
   // 保管庫が空なら（ブラウザに消された等）IDを作り直し、NET側に全部送り直させる
   if (jackets.size === 0) jacketStoreId(true);
+  storeIdSettled = true;
   const saved = await idbLoadAll();
   let restored = false;
   for (const [g, d] of Object.entries(saved)) {

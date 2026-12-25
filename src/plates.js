@@ -47,7 +47,7 @@ export const PLATES = [
 ];
 
 // 復活曲で制覇系の対象外
-const GLOBAL_EXCLUDE = new Set(['前前前世']);
+export const GLOBAL_EXCLUDE = new Set(['前前前世']);
 
 const COMBO_RANK = { 'FC': 1, 'FC+': 2, 'AP': 3, 'AP+': 4 };
 const SYNC_RANK = { 'FS': 1, 'FS+': 2, 'FDX': 3, 'FDX+': 4 };

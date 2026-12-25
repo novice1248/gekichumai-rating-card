@@ -13,7 +13,9 @@ root = Path(__file__).resolve().parent.parent / 'bookmarklets'
 # 全曲取得のジャケットの送信済み記録（NETサイト側のlocalStorage）。ツールが保存を
 # 確認したIDだけ記録し、次回からは送らない。ツール側の保管庫IDが変わったら
 # （保存データを消した等）記録を捨てて送り直す
-JACKET_JS = r'''  window.__grcJacketSent = {
+JACKET_JS = r'''  // 前の実行（同じページで別の範囲を取った等）の取り直し関数を残さない
+  window.__grcRefetchJackets = null;
+  window.__grcJacketSent = {
     key: (game) => "grc-jackets-sent:" + game,
     load(game) {
       try {
@@ -134,12 +136,32 @@ out = (
     '      const w = window.open(`${TOOL_ORIGIN}/?receive=1${auto ? "&auto=1" : ""}`, "grc-tool");\n'
     '      if (!w) return false;\n'
     '      let saved = false;\n'
+    '      let refetching = false;\n'
     '      let toolStore = null;\n'
     '      const onMsg = (e) => {\n'
     '        if (e.origin !== TOOL_ORIGIN) return;\n'
-    '        if (e.data === "grc-ready" && !saved) w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);\n'
-    '        // ツールのジャケット保管庫ID（保存の直前に届く）\n'
+    '        // ツールのジャケット保管庫ID（受信準備の合図の前と、保存の直前に届く）\n'
     '        if (e.data?.type === "grc-store") toolStore = e.data.storeId ?? null;\n'
+    '        if (e.data === "grc-ready" && !saved && !refetching) {\n'
+    '          const S = window.__grcJacketSent;\n'
+    '          const refetch = window.__grcRefetchJackets;\n'
+    '          // 送信済みの記録が別の保管庫のものなら、その記録を信じて飛ばした分がツールに無い。\n'
+    '          // 取り直してから送る（合図は数秒で止むので、取り直しが済んだら合図を待たずに送る）\n'
+    '          if (refetch && S && toolStore && S.load(out.game).size && S.storeId(out.game) !== toolStore) {\n'
+    '            refetching = true;\n'
+    '            window.__grcRefetchJackets = null;\n'
+    '            refetch((d, n) => { msg.textContent = `ジャケットを取り直し中… ${d}/${n}`; })\n'
+    '              .then((j) => { if (Object.keys(j).length) out.jackets = j; })\n'
+    '              .catch(() => {})\n'
+    '              .finally(() => {\n'
+    '                refetching = false;\n'
+    '                msg.textContent = "送信中…";\n'
+    '                w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);\n'
+    '              });\n'
+    '            return;\n'
+    '          }\n'
+    '          w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);\n'
+    '        }\n'
     '        if (e.data === "grc-saved" && !saved) {\n'
     '          saved = true;\n'
     '          window.removeEventListener("message", onMsg);\n'

@@ -62,6 +62,8 @@
     });
     ovBox.append(...btns);
   });
+  // 前の実行（同じページで別の範囲を取った等）の取り直し関数を残さない
+  window.__grcRefetchJackets = null;
   window.__grcJacketSent = {
     key: (game) => "grc-jackets-sent:" + game,
     load(game) {
@@ -107,12 +109,32 @@
       const w = window.open(`${TOOL_ORIGIN}/?receive=1${auto ? "&auto=1" : ""}`, "grc-tool");
       if (!w) return false;
       let saved = false;
+      let refetching = false;
       let toolStore = null;
       const onMsg = (e) => {
         if (e.origin !== TOOL_ORIGIN) return;
-        if (e.data === "grc-ready" && !saved) w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);
-        // ツールのジャケット保管庫ID（保存の直前に届く）
+        // ツールのジャケット保管庫ID（受信準備の合図の前と、保存の直前に届く）
         if (e.data?.type === "grc-store") toolStore = e.data.storeId ?? null;
+        if (e.data === "grc-ready" && !saved && !refetching) {
+          const S = window.__grcJacketSent;
+          const refetch = window.__grcRefetchJackets;
+          // 送信済みの記録が別の保管庫のものなら、その記録を信じて飛ばした分がツールに無い。
+          // 取り直してから送る（合図は数秒で止むので、取り直しが済んだら合図を待たずに送る）
+          if (refetch && S && toolStore && S.load(out.game).size && S.storeId(out.game) !== toolStore) {
+            refetching = true;
+            window.__grcRefetchJackets = null;
+            refetch((d, n) => { msg.textContent = `ジャケットを取り直し中… ${d}/${n}`; })
+              .then((j) => { if (Object.keys(j).length) out.jackets = j; })
+              .catch(() => {})
+              .finally(() => {
+                refetching = false;
+                msg.textContent = "送信中…";
+                w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);
+              });
+            return;
+          }
+          w.postMessage({ type: "grc-data", payload: out }, TOOL_ORIGIN);
+        }
         if (e.data === "grc-saved" && !saved) {
           saved = true;
           window.removeEventListener("message", onMsg);
@@ -480,22 +502,32 @@
   const jackets = {};
   if (extra.length) {
     const sent = window.__grcJacketSent?.load('maimai') ?? new Set();
-    const ids = [...new Set(extra.map((s) => s.jacketId).filter((id) => id && !sent.has(id)))];
-    let done = 0;
-    let next = 0;
-    const worker = async () => {
-      while (next < ids.length) {
-        const id = ids[next++];
-        try {
-          const du = await toSmallJpeg(`${location.origin}/maimai-mobile/img/Music/${id}.png`);
-          if (du) jackets[id] = du;
-        } catch (e) {
-          console.warn('[maimai] ジャケット失敗:', id, e.message);
+    const allIds = [...new Set(extra.map((s) => s.jacketId).filter(Boolean))];
+    const ids = allIds.filter((id) => !sent.has(id));
+    const fetchJackets = async (list, onProgress) => {
+      let done = 0;
+      let next = 0;
+      const worker = async () => {
+        while (next < list.length) {
+          const id = list[next++];
+          try {
+            const du = await toSmallJpeg(`${location.origin}/maimai-mobile/img/Music/${id}.png`);
+            if (du) jackets[id] = du;
+          } catch (e) {
+            console.warn('[maimai] ジャケット失敗:', id, e.message);
+          }
+          onProgress(++done, list.length);
         }
-        window.__grcProgress?.(`ジャケット取得中（全曲分）… ${++done}/${ids.length}`);
-      }
+      };
+      await Promise.all([worker(), worker(), worker()]);
     };
-    await Promise.all([worker(), worker(), worker()]);
+    await fetchJackets(ids, (d, n) => window.__grcProgress?.(`ジャケット取得中（全曲分）… ${d}/${n}`));
+    // 送信済みの記録が今のツールの保管庫のものかは、送る直前まで分からない。食い違って
+    // いたら（ツール側の保存が消えた等）、送信側がこれを呼んで飛ばした分を取り直す
+    window.__grcRefetchJackets = async (onProgress) => {
+      await fetchJackets(allIds.filter((id) => !jackets[id]), onProgress);
+      return jackets;
+    };
     console.log(`[maimai] 全曲分ジャケット: ${Object.keys(jackets).length}枚 / 未送信${ids.length}枚`);
   }
   {
@@ -1103,22 +1135,32 @@
       return cv.toDataURL('image/jpeg', 0.85);
     };
     const sent = window.__grcJacketSent?.load('ongeki') ?? new Set();
-    const ids = [...new Set(extra.map((s) => s.jacketId).filter((id) => id && !sent.has(id)))];
-    let done = 0;
-    let next = 0;
-    const worker = async () => {
-      while (next < ids.length) {
-        const id = ids[next++];
-        try {
-          const du = await toSmallJpeg(`${location.origin}/ongeki-mobile/img/music/${id}.png`);
-          if (du) jackets[id] = du;
-        } catch (e) {
-          console.warn('[ongeki] ジャケット失敗:', id, e.message);
+    const allIds = [...new Set(extra.map((s) => s.jacketId).filter(Boolean))];
+    const ids = allIds.filter((id) => !sent.has(id));
+    const fetchJackets = async (list, onProgress) => {
+      let done = 0;
+      let next = 0;
+      const worker = async () => {
+        while (next < list.length) {
+          const id = list[next++];
+          try {
+            const du = await toSmallJpeg(`${location.origin}/ongeki-mobile/img/music/${id}.png`);
+            if (du) jackets[id] = du;
+          } catch (e) {
+            console.warn('[ongeki] ジャケット失敗:', id, e.message);
+          }
+          onProgress(++done, list.length);
         }
-        window.__grcProgress?.(`ジャケット取得中（全曲分）… ${++done}/${ids.length}`);
-      }
+      };
+      await Promise.all([worker(), worker(), worker()]);
     };
-    await Promise.all([worker(), worker(), worker()]);
+    await fetchJackets(ids, (d, n) => window.__grcProgress?.(`ジャケット取得中（全曲分）… ${d}/${n}`));
+    // 送信済みの記録が今のツールの保管庫のものかは、送る直前まで分からない。食い違って
+    // いたら（ツール側の保存が消えた等）、送信側がこれを呼んで飛ばした分を取り直す
+    window.__grcRefetchJackets = async (onProgress) => {
+      await fetchJackets(allIds.filter((id) => !jackets[id]), onProgress);
+      return jackets;
+    };
     console.log(`[ongeki] 全曲分ジャケット: ${Object.keys(jackets).length}枚 / 未送信${ids.length}枚`);
   }
 
