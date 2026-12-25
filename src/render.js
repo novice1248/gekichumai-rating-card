@@ -1281,31 +1281,25 @@ function ctLayout(data, W, degraded, range, groupBy = 'const') {
   };
   let cutRows = 0;
   for (const g of groupsOf(data, degraded, range, groupBy)) {
-    // 行数にも上限を置く。グループと難易度ごとに行を改めるので、広い範囲を選ぶと譜面数の
+    // 行数にも上限を置く。グループごとに行を改めるので、広い範囲を選ぶと譜面数の
     // 上限より先に縦が伸びきり、画像全体が縮小されて読めなくなる
     if (cy / pitch >= CT_MAX_ROWS) {
       cutRows += g.songs.length;
       continue;
     }
-    // グループ（定数・版）ごとに行を改め、その中も難易度ごとに行を分ける（上の難易度が先）。
-    // 前のグループの続きから次が始まると、どのタイルがどのラベルのものか追いにくい
+    // グループ（定数・版）ごとに行を改める。前のグループの続きから次が始まると、
+    // どのタイルがどのラベルのものか追いにくい。難易度はタイルの枠の色で見分ける
     if (cx > 0) newline();
     items.push({ kind: 'label', x: cx, y: cy, label: g.label });
     cx += labelW;
-    splitByDifficulty(g.songs).forEach((songs, i) => {
-      if (i > 0) {
+    for (const song of g.songs) {
+      if (cx + CT_GAP + tileW > right + 0.5) {
         newline();
-        cx = labelW;
+        cx = labelW; // 折り返しはラベル列の右から続ける
       }
-      for (const song of songs) {
-        if (cx + CT_GAP + tileW > right + 0.5) {
-          newline();
-          cx = labelW; // 折り返しはラベル列の右から続ける
-        }
-        items.push({ kind: 'tile', x: cx + CT_GAP, y: cy, song });
-        cx += CT_GAP + tileW;
-      }
-    });
+      items.push({ kind: 'tile', x: cx + CT_GAP, y: cy, song });
+      cx += CT_GAP + tileW;
+    }
   }
 
   return { items, tileW, labelW, height: items.length ? cy + pitch : 0, cutRows };
