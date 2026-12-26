@@ -101,7 +101,7 @@ export function plateCharts(db, plate) {
     if (!vs.has(r.version ?? '')) continue;
     if (plate.stdOnly && r.is_dx) continue;
     if (GLOBAL_EXCLUDE.has(r.title)) continue;
-    const row = { title: r.title, difficulty, dx: !!r.is_dx, level: r.const, levelUnknown: !!r.is_unknown };
+    const row = { title: r.title, difficulty, dx: !!r.is_dx, level: r.const, levelUnknown: !!r.is_unknown, jacketId: r.img ?? null };
     if (plate.exclude?.(row)) continue;
     out.push(row);
   }
@@ -109,20 +109,26 @@ export function plateCharts(db, plate) {
 }
 
 /**
- * @returns {{ total: number, done: number, remaining: object[] }}
- *   remaining は未達成の譜面（未プレイは played=null）
+ * @returns {{ total: number, done: number, remaining: object[], byDiff: object[] }}
+ *   remaining は未達成の譜面（未プレイは played=null）。byDiff は難易度ごとの total / done
  */
 export function plateProgress(db, played, plate, kind) {
   const rule = KIND_RULES[kind];
   let done = 0;
   const remaining = [];
   const charts = plateCharts(db, plate);
+  const byDiff = new Map(plate.diffs.map((d) => [d, { difficulty: d, total: 0, done: 0 }]));
   for (const c of charts) {
     const p = played.get(keyOf(c.title, c.difficulty, c.dx)) ?? null;
-    if (p && rule.ok(p)) done++;
-    else remaining.push({ ...c, played: p });
+    const d = byDiff.get(c.difficulty);
+    d.total++;
+    if (p && rule.ok(p)) {
+      done++;
+      d.done++;
+    } else remaining.push({ ...c, played: p });
   }
-  return { total: charts.length, done, remaining };
+  // 上の難易度から並べる（対象譜面の無い難易度は出さない）
+  return { total: charts.length, done, remaining, byDiff: [...byDiff.values()].filter((d) => d.total).reverse() };
 }
 
 /** 全プレート×種類の一覧 */
