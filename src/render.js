@@ -1325,7 +1325,9 @@ export function constTableSongs(data, range = {}, degraded = false) {
   const lo = !degraded && Number.isFinite(range?.min) ? range.min : -Infinity;
   const hi = !degraded && Number.isFinite(range?.max) ? range.max : Infinity;
   const diffOk = (s) => range?.diff == null || (DIFF_ORDER[s.difficulty] ?? 9) === range.diff;
-  const picked = [...targets, ...extra].filter((s) => lv(s) >= lo - 1e-9 && lv(s) <= hi + 1e-9 && diffOk(s));
+  // 版の絞り込みは上限で切る前に効かせる（後で絞ると、定数の低い版が上限に押し出されて消える）
+  const verOk = (s) => range?.version == null || (typeof s.version === 'string' && s.version.trim() === range.version);
+  const picked = [...targets, ...extra].filter((s) => lv(s) >= lo - 1e-9 && lv(s) <= hi + 1e-9 && diffOk(s) && verOk(s));
   // 同じ譜面（曲名・難易度・STD/DX）が重なったらスコアの高い方を残す
   const seen = new Map();
   for (const s of picked) {
@@ -1406,6 +1408,10 @@ const VERSION_ORDER = {
     'STAR PLUS', 'STAR', 'AIR PLUS', 'AIR', 'PLUS', '',
   ],
 };
+/** 版の選択肢（新しい版が先）。value は定数DBの表記、label は表に出す短い名前 */
+export function versionChoices(game) {
+  return (VERSION_ORDER[game] ?? []).map((v) => ({ value: v, label: shortVersion(game, v) }));
+}
 function versionIndex(game, v) {
   const order = VERSION_ORDER[game] ?? [];
   const i = order.indexOf(v);
@@ -1520,9 +1526,11 @@ async function drawConstSection(ctx, W, y, game, data, sigState, range, groupBy 
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
     ctx.font = `600 14px ${FONT}`;
     ctx.textAlign = 'left';
-    // 版は取得スクリプトが付ける。チュウニズムの取得スクリプトはまだ版を付けていない
-    ctx.fillText(game === 'chunithm'
-      ? 'チュウニズムのバージョン別は未対応です'
+    // 絞り込みで0件になっただけのときに「取り直して」と言うと、取り直しても変わらず混乱させる
+    const narrowed = range?.diff != null || range?.version != null || Number.isFinite(range?.min) || Number.isFinite(range?.max);
+    const any = narrowed && versionGroups(data, degraded, {}).length > 0;
+    ctx.fillText(any
+      ? 'この絞り込み（定数の範囲・難易度・バージョン）に合う譜面がありません'
       : 'バージョン別に出せる譜面がありません。ブックマークレットで取得し直してください（「全曲も取得する」を選ぶと全曲が出ます）', ox, oy);
   }
   const cut = constTableSongs(data, range, degraded).truncated + cutRows;
@@ -1915,7 +1923,9 @@ async function drawPlateView(ctx, W, H, dataByGame, view, { nameOverride, sigSta
   if (!view.selected) return;
   const sel = view.selected;
   ty += 16;
-  const headText = `${sel.plate.name}${sel.kindFilter ?? ''} の残り ${sel.remaining.length} 譜面`;
+  const headText = sel.kindMissing
+    ? `${sel.plate.name}${sel.kindMissing} というプレートはありません`
+    : `${sel.plate.name}${sel.kindFilter ?? ''} の残り ${sel.remaining.length} 譜面`;
   ctx.fillStyle = '#ffffff';
   ctx.font = `800 22px ${FONT}`;
   ctx.fillText(headText, x + 8, ty);

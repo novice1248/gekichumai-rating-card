@@ -2,7 +2,7 @@ import { renderCard } from './render.js';
 import { validateGameData, verifySignature } from './schema.js';
 import { MOCK_DATA } from './mock.js';
 import { GAME_META, recalcRating } from './tiers.js';
-import { constTableSongs, CT_MAX_SONGS, plateAt } from './render.js';
+import { constTableSongs, CT_MAX_SONGS, plateAt, versionChoices } from './render.js';
 import { PLATES, GLOBAL_EXCLUDE as PLATE_EXCLUDED_TITLES, allPlateProgress, plateLabel, plateChartStatus, playedIndex } from './plates.js';
 
 const state = { maimai: null, chunithm: null, ongeki: null };
@@ -139,9 +139,9 @@ function ctl(id) {
   const SKEW_KEY = 'grc-skew-reload';
   const el = document.getElementById(id);
   if (el) return el;
-  const last = Number(sessionStorage.getItem(SKEW_KEY) ?? 0);
-  if (Date.now() - last > 60_000) {
-    sessionStorage.setItem(SKEW_KEY, String(Date.now()));
+  // 読み込み直しはタブにつき1回だけ（古い HTML が配られ続けても繰り返さない）
+  if (!sessionStorage.getItem(SKEW_KEY)) {
+    sessionStorage.setItem(SKEW_KEY, '1');
     setTimeout(() => location.reload(), 1500);
   }
   return document.createElement('input');
@@ -155,13 +155,17 @@ function loadRange() {
   } catch { /* 未設定として扱う */ }
   return null;
 }
+// 最初の版（無印）は定数DBで空文字なので、「すべて」は空文字と別の値にする
+const VERSION_ALL = '__all';
 function currentRange() {
   const min = parseFloat(ctl('range-min').value);
   const max = parseFloat(ctl('range-max').value);
   // 難易度の絞り込みは DIFF_ORDER の段の番号（空なら全部）
   const d = ctl('diff-filter').value;
   return { min: Number.isFinite(min) ? min : null, max: Number.isFinite(max) ? max : null, diff: d === '' ? null : Number(d),
-    sort: ctl('version-sort').value === 'diff' ? 'diff' : 'const' };
+    sort: ctl('version-sort').value === 'diff' ? 'diff' : 'const',
+    // 版の絞り込みはバージョン別のときだけ効かせる（定数表には選択が出ていない）
+    version: effectiveLayout() === 'version' && ctl('version-filter').value !== VERSION_ALL ? ctl('version-filter').value : null };
 }
 /** 範囲が未設定なら、表示する譜面の定数（最低の整数部〜最高）を初期値にする。
  *  全曲取得分（extra）も含める。含めないと、対象曲は高定数帯に偏るため初期範囲が
@@ -223,15 +227,17 @@ const normKey = (t) => (t ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().t
 /** 定数DBにあって手元のデータに無い譜面。maimai は STD/DX を別譜面として数える */
 function unplayedSongs(game, data, db) {
   const keyOf = (title, difficulty, dx) => `${normKey(title)}|${difficulty}|${game === 'maimai' && dx ? 1 : 0}`;
-  const played = new Set(
-    [...(data.best ?? []), ...(data.recent ?? []), ...(data.platinum ?? []), ...(data.extra ?? [])]
-      .map((s) => keyOf(s.title, s.difficulty, s.dx)));
+  const mine = [...(data.best ?? []), ...(data.recent ?? []), ...(data.platinum ?? []), ...(data.extra ?? [])];
+  const played = new Set(mine.map((s) => keyOf(s.title, s.difficulty, s.dx)));
+  // チュウニズムは曲IDでも照合する（NET と定数DBで曲名の表記が違う曲がある）
+  const playedIdx = new Set(mine.filter((s) => s.idx != null).map((s) => `${s.idx}|${s.difficulty}`));
   const out = [];
   for (const r of db) {
     const difficulty = UNPLAYED_DIFF[r.diff];
     if (!difficulty || typeof r.const !== 'number' || !(r.const > 0)) continue;
     if (game === 'maimai' && PLATE_EXCLUDED_TITLES.has(r.title)) continue;
     if (played.has(keyOf(r.title, difficulty, r.is_dx))) continue;
+    if (r.idx != null && playedIdx.has(`${r.idx}|${difficulty}`)) continue;
     out.push({
       title: r.title, difficulty, level: r.const, isConstant: true, constUnknown: !!(r.is_unknown ?? r.unknown),
       score: -1, ratingValue: 0, jacketUrl: null,
@@ -284,13 +290,16 @@ async function buildPlateView(mockOn) {
     const { plate } = row;
     const kf = ctl('plate-kind').value;
     const kindFilter = plate.kinds.includes(kf) ? kf : null;
+    // 真将のように存在しない種類を選んだら、まとめの一覧にすり替えず「無い」と出す
+    const kindMissing = kf && !kindFilter ? kf : null;
     // 4種類を1つの一覧にまとめる: どれかの種類が残っている譜面を1枚ずつ出す
     const remaining = plateChartStatus(db, playedIndex(data), plate)
-      .filter((c) => (kindFilter ? !c.ok[kindFilter] : plate.kinds.some((k) => !c.ok[k])))
+      .filter((c) => !kindMissing && (kindFilter ? !c.ok[kindFilter] : plate.kinds.some((k) => !c.ok[k])))
       .sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
     selected = {
       plate,
       kindFilter,
+      kindMissing,
       kinds: plate.kinds.map((kind) => ({ kind, label: plateLabel(plate, kind), ...row.kinds[kind] })),
       // 上の難易度から
       diffs: [...plate.diffs].reverse(),
@@ -505,6 +514,19 @@ function syncLayoutControls(layout) {
   ctl('unplayed-controls').hidden = layout !== 'const' && layout !== 'version';
   ctl('diff-controls').hidden = layout !== 'const' && layout !== 'version';
   ctl('version-sort-controls').hidden = layout !== 'version';
+  ctl('version-filter-controls').hidden = layout !== 'version';
+  // 版の選択肢は機種ごとに違うので、機種が変わったら作り直す
+  const vf = ctl('version-filter');
+  const vg = ctl('tool-game').value;
+  if (vf.dataset.game !== vg) {
+    vf.dataset.game = vg;
+    vf.replaceChildren(...[{ value: VERSION_ALL, label: 'すべて' }, ...versionChoices(vg)].map((c) => {
+      const o = document.createElement('option');
+      o.value = c.value;
+      o.textContent = c.label;
+      return o;
+    }));
+  }
   ctl('plate-controls').hidden = layout !== 'plate';
   // プレートは maimai だけなので、機種の選択は意味を持たない
   ctl('tool-game').disabled = layout === 'plate';
@@ -667,7 +689,7 @@ ctl('download').addEventListener('click', async () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 });
 
-for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'diff-filter', 'version-sort', 'plate-show-rest', 'plate-kind', 'show-best', 'best-count', 'show-score', 'name-override',
+for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'diff-filter', 'version-sort', 'version-filter', 'plate-show-rest', 'plate-kind', 'show-best', 'best-count', 'show-score', 'name-override',
   'game-maimai', 'game-chunithm', 'game-ongeki']) {
   ctl(id).addEventListener('change', rerender);
 }
@@ -686,7 +708,8 @@ window.__card = {
       // layout は表示の種類でタブとセレクトが分かれるので、合う方へ振り分ける
       const tool = k === 'layout' && ['const', 'version', 'plate'].includes(v);
       if (k === 'layout') currentView = tool ? 'tools' : 'card';
-      const el = ctl(tool ? 'tool-layout' : k);
+      // 部品に対応しないキーは無視する（ctl だと代役を返して読み込み直しまで走る）
+      const el = document.getElementById(tool ? 'tool-layout' : k);
       if (el) el.type === 'checkbox' ? (el.checked = v) : (el.value = v);
     }
     await renderCard(canvas, state, currentOpts());

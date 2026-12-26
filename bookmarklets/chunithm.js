@@ -140,6 +140,7 @@
       s.level = r.const;
       s.isConstant = true;
         s.constUnknown = !!(r.is_unknown ?? r.unknown);
+      s.version = r.version ?? null; // バージョン別の表で使う（maimaiと同じ）
       s._img = r.img;
       // 端数は四捨五入ではなく切り捨て（実データ検算でNET表示と完全一致。
       // 四捨五入だと0.01ズレる）
@@ -328,6 +329,7 @@
           score: r.score,
           ratingValue: Math.floor(singleRating(d.const, r.score) * 100) / 100,
           jacketUrl: null,
+          idx: r.idx,
           version: d.version ?? null,
           comboMark: r.comboMark,
           chainMark: r.chainMark,
@@ -351,7 +353,8 @@
   if (lampBlockMiss > 0) {
     console.warn(`[chunithm] ${lampBlockMiss}曲で対象難易度のブロックが見つからず、マークを付けませんでした（NET側の構造変更の可能性）`);
   }
-  const strip = (l) => l.map(({ _idx, _img, _diff, _genre, _token, ...s }) => s);
+  // idx は残す: NET と定数DBで曲名の表記が違う曲を、ツール側が未プレイと取り違えないため
+  const strip = (l) => l.map(({ _idx, _img, _diff, _genre, _token, ...s }) => ({ ...s, idx: _idx ?? null }));
   const out = {
     game: 'chunithm',
     playerName,
