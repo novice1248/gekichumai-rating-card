@@ -1327,7 +1327,8 @@ export function constTableSongs(data, range = {}, degraded = false) {
   // 範囲を動かして定数を逆算できてしまう。範囲は無視して対象曲を全部出す
   const lo = !degraded && Number.isFinite(range?.min) ? range.min : -Infinity;
   const hi = !degraded && Number.isFinite(range?.max) ? range.max : Infinity;
-  const diffOk = (s) => range?.diff == null || (DIFF_ORDER[s.difficulty] ?? 9) === range.diff;
+  // 難易度は1つでも複数でも受ける
+  const diffOk = (s) => range?.diff == null || [].concat(range.diff).includes(DIFF_ORDER[s.difficulty] ?? 9);
   // 版の絞り込みは上限で切る前に効かせる（後で絞ると、定数の低い版が上限に押し出されて消える）
   const verOk = (s) => range?.version == null || (typeof s.version === 'string' && s.version.trim() === range.version);
   const picked = [...targets, ...extra].filter((s) => lv(s) >= lo - 1e-9 && lv(s) <= hi + 1e-9 && diffOk(s) && verOk(s));
