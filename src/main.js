@@ -596,8 +596,10 @@ function syncPickers(layout) {
   const game = games ? Object.keys(games).find((g) => games[g]) : ctl('tool-game').value;
   for (const b of document.querySelectorAll('#game-seg button')) {
     b.setAttribute('aria-pressed', String(b.dataset.game === game));
-    // プレートは maimai、称号はチュウニズムだけなので選べない
-    b.disabled = layout === 'plate' || layout === 'honor';
+    // プレートは maimai、称号はチュウニズムだけ。選べない機種を並べると紛らわしいので、その機種だけ出す
+    const fixed = layout === 'plate' || layout === 'honor';
+    b.disabled = fixed;
+    b.hidden = fixed && b.dataset.game !== game;
   }
   const chips = document.getElementById('diff-chips');
   if (chips) {
@@ -648,11 +650,14 @@ document.getElementById('range-quick')?.addEventListener('click', (e) => {
 {
   const r = loadRange();
   if (r) {
-    ctl('range-min').value = r.min ?? '';
-    ctl('range-max').value = r.max ?? '';
+    // 定数は必ず小数1桁で見せる（14 でなく 14.0）
+    ctl('range-min').value = Number.isFinite(r.min) ? r.min.toFixed(1) : '';
+    ctl('range-max').value = Number.isFinite(r.max) ? r.max.toFixed(1) : '';
   }
   for (const id of ['range-min', 'range-max']) {
-    ctl(id).addEventListener('change', () => {
+    ctl(id).addEventListener('change', (e) => {
+      const v = parseFloat(e.target.value);
+      if (Number.isFinite(v)) e.target.value = v.toFixed(1);
       localStorage.setItem(RANGE_KEY, JSON.stringify(currentRange()));
       rerender();
     });
