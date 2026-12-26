@@ -273,7 +273,7 @@ async function buildHonorView(mockOn) {
     return { message: 'データの検証に失敗したため、称号と OVER POWER は表示できません' };
   }
   try {
-    return honorProgress(await loadSongDb('chunithm'), data);
+    return honorProgress(await loadSongDb('chunithm'), data, versionChoices('chunithm').map((c) => c.value));
   } catch {
     return { message: '楽曲DBの取得に失敗しました。時間をおいて再度お試しください' };
   }
@@ -391,6 +391,8 @@ function syncToolGame() {
 }
 ctl('tool-game').addEventListener('change', (e) => {
   e.target.dataset.touched = '1';
+  // 版の名前は機種をまたいで同じもの（PLUS など）があるので、前の機種の絞り込みを持ち越さない
+  ctl('version-filter').value = VERSION_ALL;
   try {
     localStorage.setItem(TOOL_GAME_KEY, e.target.value);
   } catch { /* 覚えられなくても切り替えはできる */ }
@@ -564,8 +566,10 @@ function syncLayoutControls(layout) {
 }
 for (const b of document.querySelectorAll('#view-tabs button')) {
   b.addEventListener('click', () => {
-    currentView = b.dataset.tab === 'card' ? 'card' : 'tools';
-    if (currentView === 'tools') ctl('tool-layout').value = b.dataset.tab;
+    // 配信の切り替わり目で古いHTMLと組み合わさると、タブは data-view（card / tools）しか持たない
+    const tab = b.dataset.tab ?? b.dataset.view;
+    currentView = tab === 'card' ? 'card' : 'tools';
+    if (b.dataset.tab && currentView === 'tools') ctl('tool-layout').value = tab;
     try {
       localStorage.setItem(VIEW_KEY, currentView);
     } catch { /* 覚えられなくても切り替えはできる */ }

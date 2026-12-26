@@ -43,7 +43,9 @@ export function meetsCond(game, song, cond) {
   let reached;
   if (name === 'FC' || name === 'AP') {
     const set = name === 'FC' ? FC_MARKS : AP_MARKS;
-    reached = set.has(song.comboMark) || set.has(song.clearMark);
+    // マークが読めなかった譜面でも、理論値なら達成している
+    const perfect = (game === 'chunithm' || game === 'ongeki') && song.score >= 1010000;
+    reached = perfect || set.has(song.comboMark) || set.has(song.clearMark);
   } else {
     const min = rankMin(game, name);
     if (min == null) return true; // その機種に無いランクでは絞らない

@@ -5,10 +5,7 @@
 const DIFFS = { BAS: 'BASIC', ADV: 'ADVANCED', EXP: 'EXPERT', MAS: 'MASTER', ULT: 'ULTIMA' };
 // 称号は MASTER 以下の全譜面が条件（ULTIMA は不問）
 const HONOR_DIFFS = new Set(['BAS', 'ADV', 'EXP', 'MAS']);
-const VERSIONS = ['Mate PLUS', 'Mate', 'X-VERSE-X', 'X-VERSE', 'VERSE', 'LUMINOUS PLUS', 'LUMINOUS', 'SUN PLUS', 'SUN',
-  'NEW PLUS', 'NEW', 'PARADISE LOST', 'PARADISE', 'CRYSTAL PLUS', 'CRYSTAL', 'AMAZON PLUS', 'AMAZON',
-  'STAR PLUS', 'STAR', 'AIR PLUS', 'AIR', 'PLUS', ''];
-const versionLabel = (v) => (v === '' ? 'ORIGIN' : v === 'PLUS' ? 'ORIGIN PLUS' : v);
+const versionLabel = (v) => (v == null ? '版不明' : v === '' ? 'ORIGIN' : v === 'PLUS' ? 'ORIGIN PLUS' : v);
 const norm = (t) => (t ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 const AJ_MARKS = new Set(['AJ', 'AJC']);
 
@@ -35,8 +32,9 @@ export function chartOp(c, score, comboMark) {
 /**
  * @param {object[]} db 定数DB（chunithm_record.json）
  * @param {object} data チュウニズムのデータ（best / recent / extra）
+ * @param {string[]} order 版の並び（新しい版が先）
  */
-export function honorProgress(db, data) {
+export function honorProgress(db, data, order = []) {
   // 同じ譜面が best と extra の両方にあるので、スコアの高い方を採る
   const played = new Map();
   for (const s of [...(data.best ?? []), ...(data.recent ?? []), ...(data.extra ?? [])]) {
@@ -50,14 +48,20 @@ export function honorProgress(db, data) {
   const find = (r) => (r.idx != null ? played.get(`i:${r.idx}|${DIFFS[r.diff]}`) : null)
     ?? played.get(`t:${norm(r.title)}|${DIFFS[r.diff]}`) ?? null;
 
-  const byVersion = new Map(VERSIONS.map((v) => [v, {
-    version: v, label: versionLabel(v), total: 0, spirit: 0, tribute: 0, legend: 0, op: 0, opMax: 0,
-  }]));
+  const byVersion = new Map();
+  const groupOf = (key) => {
+    if (!byVersion.has(key)) {
+      byVersion.set(key, { version: key, label: versionLabel(key), total: 0, spirit: 0, tribute: 0, legend: 0, op: 0, opMax: 0 });
+    }
+    return byVersion.get(key);
+  };
   const songs = new Map();
   for (const r of db) {
     if (!DIFFS[r.diff]) continue; // WORLD'S END は対象外
-    const v = byVersion.get(r.version ?? '');
-    if (!v) continue;
+    // 取得側は定数の無い譜面を持ってこないので、数えると達成済みでも残りが 0 にならない
+    if (!(typeof r.const === 'number' && r.const > 0)) continue;
+    // 一覧に無い版（新しい版など）も落とさず、その名前のまま1行にする
+    const v = groupOf(typeof r.version === 'string' ? r.version.trim() : null);
     const p = find(r);
     if (HONOR_DIFFS.has(r.diff)) {
       v.total += 1;
@@ -65,7 +69,7 @@ export function honorProgress(db, data) {
       if (p && p.score >= 1007500) v.tribute += 1;
       if (p && (AJ_MARKS.has(p.comboMark) || p.score >= 1010000)) v.legend += 1;
     }
-    if (typeof r.const === 'number' && r.const > 0) {
+    {
       // 曲ごとに、OP がいちばん高い譜面と、理論値がいちばん高い譜面をそれぞれ採る
       const id = r.idx != null ? `i:${r.idx}` : `t:${norm(r.title)}`;
       const s = songs.get(id) ?? { v, op: 0, max: 0 };
@@ -82,5 +86,8 @@ export function honorProgress(db, data) {
     s.v.op += s.op;
     s.v.opMax += s.max;
   }
-  return { op, opMax, versions: [...byVersion.values()].filter((v) => v.total > 0) };
+  // 新しい版が先。一覧に無い版は新しい版とみなして先頭、版の分からない譜面は末尾
+  const rank = (v) => (v.version == null ? Infinity : order.indexOf(v.version));
+  const versions = [...byVersion.values()].filter((v) => v.total > 0 || v.opMax > 0).sort((a, b) => rank(a) - rank(b));
+  return { op, opMax, versions };
 }
