@@ -131,6 +131,14 @@ export function plateProgress(db, played, plate, kind) {
   return { total: charts.length, done, remaining, byDiff: [...byDiff.values()].filter((d) => d.total).reverse() };
 }
 
+/** プレートの対象譜面それぞれについて、種類ごとの達成を付けて返す（4種類を1枚のタイルで見せる用） */
+export function plateChartStatus(db, played, plate) {
+  return plateCharts(db, plate).map((c) => {
+    const p = played.get(keyOf(c.title, c.difficulty, c.dx)) ?? null;
+    return { ...c, played: p, ok: Object.fromEntries(plate.kinds.map((k) => [k, !!p && KIND_RULES[k].ok(p)])) };
+  });
+}
+
 /** 全プレート×種類の一覧 */
 export function allPlateProgress(db, data) {
   const played = playedIndex(data);
