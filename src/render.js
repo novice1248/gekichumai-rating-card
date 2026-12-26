@@ -1312,7 +1312,7 @@ export const CT_MAX_SONGS = 1000;
  * 定数表に載せる譜面。対象曲（ベスト枠・新曲枠）と全曲取得の対象外譜面（extra）を合わせ、
  * 定数の範囲 range で絞る（min/max が無い側は無制限）。
  * チェックサム不一致のデータは対象曲だけにする（extraは署名の外に置けないため）
- * @param {{ min?: number|null, max?: number|null }} [range]
+ * @param {{ min?: number|null, max?: number|null, diff?: number|null }} [range] diff は DIFF_ORDER の段
  * @returns {{ songs: object[], truncated: number }}
  */
 export function constTableSongs(data, range = {}, degraded = false) {
@@ -1324,7 +1324,8 @@ export function constTableSongs(data, range = {}, degraded = false) {
   // 範囲を動かして定数を逆算できてしまう。範囲は無視して対象曲を全部出す
   const lo = !degraded && Number.isFinite(range?.min) ? range.min : -Infinity;
   const hi = !degraded && Number.isFinite(range?.max) ? range.max : Infinity;
-  const picked = [...targets, ...extra].filter((s) => lv(s) >= lo - 1e-9 && lv(s) <= hi + 1e-9);
+  const diffOk = (s) => range?.diff == null || (DIFF_ORDER[s.difficulty] ?? 9) === range.diff;
+  const picked = [...targets, ...extra].filter((s) => lv(s) >= lo - 1e-9 && lv(s) <= hi + 1e-9 && diffOk(s));
   // 同じ譜面（曲名・難易度・STD/DX）が重なったらスコアの高い方を残す
   const seen = new Map();
   for (const s of picked) {
@@ -1431,7 +1432,11 @@ export function versionGroups(data, degraded = false, range = {}) {
   const out = [...groups.values()].sort((a, b) =>
     versionIndex(data.game, a.version) - versionIndex(data.game, b.version) || a.version.localeCompare(b.version));
   // 検証NGのデータは定数を見せない方針なので、定数順に並べず（並びから定数の大小が読める）スコア順にする
-  for (const g of out) g.songs.sort((a, b) => (degraded ? 0 : lv(b) - lv(a)) || b.score - a.score);
+  const byDiff = range?.sort === 'diff';
+  for (const g of out) {
+    g.songs.sort((a, b) => (byDiff ? (DIFF_ORDER[a.difficulty] ?? 9) - (DIFF_ORDER[b.difficulty] ?? 9) : 0)
+      || (degraded ? 0 : lv(b) - lv(a)) || b.score - a.score);
+  }
   return out;
 }
 
