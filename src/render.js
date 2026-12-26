@@ -7,7 +7,7 @@
 // ジャケットURLが無い曲は曲名から生成する疑似ジャケットで埋める。
 
 import { GAME_META, tierOf, gekichumaiPower, formatSongRating, frameStats, isRainbowStar } from './tiers.js';
-import { rankOf, rankColor, formatScore } from './rank.js';
+import { rankOf, rankColor, formatScore, meetsCond } from './rank.js';
 import { KIND_RULES, plateLabel } from './plates.js';
 const plateLabelOf = (e) => plateLabel(e.plate, e.kind);
 
@@ -1338,7 +1338,9 @@ export function constTableSongs(data, range = {}, degraded = false) {
     const prev = seen.get(k);
     if (!prev || s.score > prev.score) seen.set(k, s);
   }
-  const songs = [...seen.values()].sort((a, b) => lv(b) - lv(a) || b.score - a.score);
+  // 達成の条件は、同じ譜面を1つにまとめた後で見る（低い方のスコアで未達と判定しないため）
+  const songs = [...seen.values()].filter((s) => meetsCond(data.game, s, range?.cond))
+    .sort((a, b) => lv(b) - lv(a) || b.score - a.score);
   const truncated = Math.max(0, songs.length - CT_MAX_SONGS);
   return { songs: songs.slice(0, CT_MAX_SONGS), truncated };
 }
@@ -1406,7 +1408,7 @@ const VERSION_ORDER = {
     'bright', 'R.E.D. PLUS', 'R.E.D.', 'SUMMER PLUS', 'SUMMER', 'PLUS', '',
   ],
   chunithm: [
-    'X-VERSE-X', 'X-VERSE', 'VERSE', 'LUMINOUS PLUS', 'LUMINOUS', 'SUN PLUS', 'SUN', 'NEW PLUS', 'NEW',
+    'Mate PLUS', 'Mate', 'X-VERSE-X', 'X-VERSE', 'VERSE', 'LUMINOUS PLUS', 'LUMINOUS', 'SUN PLUS', 'SUN', 'NEW PLUS', 'NEW',
     'PARADISE LOST', 'PARADISE', 'CRYSTAL PLUS', 'CRYSTAL', 'AMAZON PLUS', 'AMAZON',
     'STAR PLUS', 'STAR', 'AIR PLUS', 'AIR', 'PLUS', '',
   ],
@@ -1446,8 +1448,10 @@ export function versionGroups(data, degraded = false, range = {}) {
     versionIndex(data.game, a.version) - versionIndex(data.game, b.version) || a.version.localeCompare(b.version));
   // 検証NGのデータは定数を見せない方針なので、定数順に並べず（並びから定数の大小が読める）スコア順にする
   const byDiff = range?.sort === 'diff';
+  const byScore = range?.sort === 'score' ? -1 : range?.sort === 'scoreAsc' ? 1 : 0;
   for (const g of out) {
-    g.songs.sort((a, b) => (byDiff ? (DIFF_ORDER[a.difficulty] ?? 9) - (DIFF_ORDER[b.difficulty] ?? 9) : 0)
+    g.songs.sort((a, b) => (byScore ? byScore * (a.score - b.score) : 0)
+      || (byDiff ? (DIFF_ORDER[a.difficulty] ?? 9) - (DIFF_ORDER[b.difficulty] ?? 9) : 0)
       || (degraded ? 0 : lv(b) - lv(a)) || b.score - a.score);
   }
   return out;
@@ -1523,17 +1527,24 @@ async function drawConstSection(ctx, W, y, game, data, sigState, range, groupBy 
   const oy = y + 86;
   for (const it of items) {
     if (it.kind === 'label') drawConstLabel(ctx, ox + it.x, oy + it.y, labelW, tileW, it.label, meta.themeColor);
-    else await drawConstTile(ctx, ox + it.x, oy + it.y, tileW, game, meta, it.song);
+    else {
+      await drawConstTile(ctx, ox + it.x, oy + it.y, tileW, game, meta, it.song);
+      // 同じ曲の別譜面を見分けられるよう、STD/DX（maimai）と定数を札で出す。定数表は行の
+      // ラベルが定数なので定数は省く。検証NGのデータは定数を見せない方針なので出さない
+      drawTileTag(ctx, ox + it.x, oy + it.y, tileW, it.song, {
+        showDx: game === 'maimai', showLevel: groupBy === 'version' && !degraded && it.song.isConstant !== false,
+      });
+    }
   }
   if (groupBy === 'version' && items.length === 0) {
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
     ctx.font = `600 14px ${FONT}`;
     ctx.textAlign = 'left';
     // 絞り込みで0件になっただけのときに「取り直して」と言うと、取り直しても変わらず混乱させる
-    const narrowed = range?.diff != null || range?.version != null || Number.isFinite(range?.min) || Number.isFinite(range?.max);
+    const narrowed = range?.diff != null || range?.version != null || !!range?.cond || Number.isFinite(range?.min) || Number.isFinite(range?.max);
     const any = narrowed && versionGroups(data, degraded, {}).length > 0;
     ctx.fillText(any
-      ? 'この絞り込み（定数の範囲・難易度・バージョン）に合う譜面がありません'
+      ? 'この絞り込み（定数の範囲・難易度・バージョン・達成）に合う譜面がありません'
       : 'バージョン別に出せる譜面がありません。ブックマークレットで取得し直してください（「全曲も取得する」を選ぶと全曲が出ます）', ox, oy);
   }
   const cut = constTableSongs(data, range, degraded).truncated + cutRows;
@@ -1670,17 +1681,22 @@ function plateTileSong(c) {
 // 同じ曲に STD と DX の両方があり、行は難易度でしか分かれないので、
 // どちらの譜面が残っているのかと定数をタイルの右上に出す
 function drawPlateTileTag(ctx, x, y, w, song) {
-  const lv = Number.isFinite(song.level) ? `${song.level.toFixed(1)}${song.levelUnknown ? '?' : ''}` : '';
-  const text = `${song.dx ? 'DX' : 'ST'}${lv ? ` ${lv}` : ''}`;
+  drawTileTag(ctx, x, y, w, song, { showDx: true, showLevel: true, top: 20 });
+}
+function drawTileTag(ctx, x, y, w, song, { showDx, showLevel, top = 3 }) {
+  const lv = showLevel && Number.isFinite(song.level) && song.level > 0
+    ? `${song.level.toFixed(1)}${song.levelUnknown || song.constUnknown ? '?' : ''}` : '';
+  const text = [showDx ? (song.dx ? 'DX' : 'ST') : '', lv].filter(Boolean).join(' ');
+  if (!text) return;
   ctx.save();
   ctx.font = `700 10px ${FONT}`;
   const tw = ctx.measureText(text).width + 8;
   // 1段目は種類の札（drawPlateTilePips）が使うので、その下の段に置く
-  roundRectPath(ctx, x + w - tw - 3, y + 20, tw, 15, 4);
+  roundRectPath(ctx, x + w - tw - 3, y + top, tw, 15, 4);
   ctx.fillStyle = 'rgba(8,10,22,0.82)';
   ctx.fill();
-  ctx.fillStyle = song.dx ? '#ffd166' : '#8fd3ff';
-  ctx.fillText(text, x + w - tw + 1, y + 22);
+  ctx.fillStyle = showDx && song.dx ? '#ffd166' : '#8fd3ff';
+  ctx.fillText(text, x + w - tw + 1, y + top + 2);
   ctx.restore();
 }
 
@@ -1755,6 +1771,109 @@ function plateSections(view, W) {
     hSel = 16 + 44 + (2 + view.selected.diffs.length) * PL_BAR_H + 18 + tilesH + cut;
   }
   return { done, top, rest, hDone, hTop, hRest, tiles, tileW, tilesH, hSel };
+}
+
+// ---- チュウニズムの称号・OVER POWER ----
+const HN_ROW_H = 38;
+const HN_TOP_H = 132;
+function honorViewHeight(view) {
+  if (view.message) return 118 + 86 + 80 + 48;
+  return 118 + 86 + HN_TOP_H + 34 + view.versions.length * HN_ROW_H + 40 + 48;
+}
+// OP は表示の慣例に合わせて % を小数4桁で切り捨てる
+const opPct = (op, max) => (max > 0 ? Math.floor((op / max) * 1e6) / 1e4 : 0);
+function drawHonorView(ctx, W, H, dataByGame, view, { nameOverride, sigStates }) {
+  drawBaseBackground(ctx, W, H);
+  drawHeader(ctx, W, dataByGame, nameOverride);
+  const data = dataByGame.chunithm;
+  const y = 118;
+  if (data) drawSectionChrome(ctx, W, y, H - y - 48, 'chunithm', data, sigStates?.chunithm, false);
+  const x = GRID_SIDE + 8;
+  const w = W - GRID_SIDE * 2 - 16;
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  if (view.message) {
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.font = `600 16px ${FONT}`;
+    ctx.fillText(view.message, x, y + 96);
+    return;
+  }
+  let ty = y + 86;
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.font = `700 14px ${NUM_FONT}`;
+  ctx.fillText('OVER POWER', x, ty);
+  ctx.fillStyle = '#fff';
+  ctx.font = `italic 800 52px ${NUM_FONT}`;
+  const pct = `${opPct(view.op, view.opMax).toFixed(4)}%`;
+  ctx.fillText(pct, x, ty + 22);
+  const pw = ctx.measureText(pct).width;
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.font = `italic 700 20px ${NUM_FONT}`;
+  ctx.fillText(`${view.op.toFixed(2)} / ${view.opMax.toFixed(2)}`, x + pw + 18, ty + 50);
+  drawPlateBar(ctx, x, ty + 88, w, 8, view.opMax > 0 ? view.op / view.opMax : 0, '#7ee8fa');
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.font = `500 12px ${FONT}`;
+  ctx.fillText('母数は定数DBの全曲（未解禁の曲も含む）なので、ゲーム内の表示と少しずれることがあります', x, ty + 104);
+  ty += HN_TOP_H;
+
+  // 列: 版名 / 称号3つ（残り数と棒）/ その版の OP
+  const nameW = 210;
+  const opW = 250;
+  const colW = (w - nameW - opW) / 3;
+  const cols = [
+    ['SPIRIT', 'MASTER 以下すべて S', 'spirit', '#8fd3ff'],
+    ['TRIBUTE', 'MASTER 以下すべて SSS', 'tribute', '#ffd54f'],
+    ['LEGEND', 'MASTER 以下すべて AJ', 'legend', '#ff9ecb'],
+  ];
+  cols.forEach(([name, cond, , color], i) => {
+    const cx = x + nameW + i * colW;
+    ctx.fillStyle = color;
+    ctx.font = `800 14px ${NUM_FONT}`;
+    ctx.fillText(name, cx, ty);
+    const nw = ctx.measureText(name).width;
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.font = `500 12px ${FONT}`;
+    ctx.fillText(cond, cx + nw + 10, ty + 2);
+  });
+  ctx.fillStyle = '#7ee8fa';
+  ctx.font = `800 14px ${NUM_FONT}`;
+  ctx.fillText('OVER POWER', x + nameW + 3 * colW, ty);
+  ty += 34;
+  view.versions.forEach((v, i) => {
+    const ry = ty + i * HN_ROW_H;
+    if (i % 2 === 0) {
+      ctx.fillStyle = 'rgba(255,255,255,0.035)';
+      ctx.fillRect(x - 8, ry, w + 16, HN_ROW_H);
+    }
+    ctx.fillStyle = '#fff';
+    ctx.font = `800 15px ${NUM_FONT}`;
+    ctx.fillText(v.label, x, ry + 11);
+    cols.forEach(([, , key, color], c) => {
+      const cx = x + nameW + c * colW;
+      const left = v.total - v[key];
+      ctx.font = `italic 800 16px ${NUM_FONT}`;
+      if (left === 0) {
+        ctx.fillStyle = color;
+        ctx.fillText('達成', cx, ry + 10);
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.font = `500 11px ${FONT}`;
+        ctx.fillText('残り', cx, ry + 14);
+        ctx.fillStyle = '#fff';
+        ctx.font = `italic 800 16px ${NUM_FONT}`;
+        ctx.fillText(String(left), cx + 28, ry + 10);
+      }
+      ctx.fillStyle = 'rgba(255,255,255,0.4)';
+      ctx.font = `600 11px ${NUM_FONT}`;
+      ctx.fillText(`${v[key]}/${v.total}`, cx + 84, ry + 14);
+      drawPlateBar(ctx, cx + 150, ry + 16, colW - 180, 6, v.total ? v[key] / v.total : 0, color);
+    });
+    const ox = x + nameW + 3 * colW;
+    ctx.fillStyle = '#fff';
+    ctx.font = `italic 800 16px ${NUM_FONT}`;
+    ctx.fillText(`${opPct(v.op, v.opMax).toFixed(2)}%`, ox, ry + 10);
+    drawPlateBar(ctx, ox + 84, ry + 16, opW - 92, 6, v.opMax > 0 ? v.op / v.opMax : 0, '#7ee8fa');
+  });
 }
 
 function plateViewHeight(view, W) {
@@ -2035,10 +2154,11 @@ export async function renderCard(canvas, dataByGame, opts = {}) {
   await Promise.all([preloadJackets(dataByGame, bestCount, songsByGame), preloadLogos()]);
 
   const { W: gridW, cols } = gridLayoutOf(bestCount, dataByGame);
-  const W = layout === 'grid' ? gridW : isTable || layout === 'plate' ? TABLE_W : CARD_W;
+  const W = layout === 'grid' ? gridW : isTable || layout === 'plate' || layout === 'honor' ? TABLE_W : CARD_W;
   const H = layout === 'grid' ? gridTotalHeight(dataByGame, bestCount, W, cols)
     : isTable ? ctTotalHeight(dataByGame, W, opts.sigStates, tableRange, groupBy)
       : layout === 'plate' ? plateViewHeight(opts.plateView ?? { rows: [], message: 'データがありません' }, W)
+        : layout === 'honor' ? honorViewHeight(opts.honorView ?? { message: 'データがありません' })
         : SUMMARY_H;
   // キャンバスの1辺の上限（約32,000px）を超えないよう、縦に長いときは解像度を下げる
   // iOS Safari のcanvasは面積（約16.7M px）が上限で、超えると何も描かれない
@@ -2050,7 +2170,10 @@ export async function renderCard(canvas, dataByGame, opts = {}) {
   ctx.scale(dpr, dpr);
   ctx.textBaseline = 'top';
 
-  if (layout === 'plate') {
+  if (layout === 'honor') {
+    drawHonorView(ctx, W, H, dataByGame, opts.honorView ?? { message: 'データがありません' },
+      { nameOverride, sigStates: opts.sigStates });
+  } else if (layout === 'plate') {
     await drawPlateView(ctx, W, H, dataByGame, opts.plateView ?? { rows: [], message: 'データがありません' },
       { nameOverride, sigStates: opts.sigStates });
   } else if (isTable) {

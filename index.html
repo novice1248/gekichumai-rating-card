@@ -82,37 +82,9 @@
           <option value="const" selected>定数表（定数別）</option>
           <option value="version">バージョン別</option>
           <option value="plate">プレート進捗（maimai・要全曲取得）</option>
+          <option value="honor">称号・OVER POWER（チュウニズム・要全曲取得）</option>
         </select>
       </span>
-      <span class="opt" id="range-controls" hidden>定数の範囲
-        <span>
-          <input type="number" id="range-min" step="0.1" min="1" max="15.9" value="14.0"
-            style="width:64px;background:#1a2140;border:1px solid #3d4670;border-radius:6px;color:#e8ebf2;padding:4px 6px;" />
-          〜
-          <input type="number" id="range-max" step="0.1" min="1" max="15.9" value="15.0"
-            style="width:64px;background:#1a2140;border:1px solid #3d4670;border-radius:6px;color:#e8ebf2;padding:4px 6px;" />
-        </span>
-      </span>
-      <span class="opt" id="diff-controls" hidden>難易度
-        <select id="diff-filter">
-          <option value="">すべて</option>
-          <option value="0">Re:MASTER / ULTIMA / LUNATIC</option>
-          <option value="1">MASTER</option>
-          <option value="2">EXPERT</option>
-          <option value="3">ADVANCED</option>
-          <option value="4">BASIC</option>
-        </select>
-      </span>
-      <span class="opt" id="version-filter-controls" hidden>バージョン
-        <select id="version-filter"><option value="__all">すべて</option></select>
-      </span>
-      <span class="opt" id="version-sort-controls" hidden>並び
-        <select id="version-sort">
-          <option value="const">定数順</option>
-          <option value="diff">難易度順</option>
-        </select>
-      </span>
-      <span class="opt" id="unplayed-controls" hidden><label><input type="checkbox" id="show-unplayed" />未プレイも出す</label></span>
       <span class="opt" id="plate-controls" hidden>残りを見るプレート
         <select id="plate-select"><option value="">（いちばん近いもの）</option></select>
         <select id="plate-kind">
@@ -141,6 +113,57 @@
           style="background:#1a2140;border:1px solid #3d4670;border-radius:6px;color:#e8ebf2;padding:6px 10px;width:170px;" />
       </span>
     </div>
+    <details id="filter-panel" hidden style="margin:-6px 0 16px;">
+      <summary id="filter-summary" style="cursor:pointer;color:#aab1c6;font-size:14px;">絞り込み・並び</summary>
+      <div class="controls" style="margin:10px 0 0;padding:10px 12px;border:1px solid #2b3350;border-radius:8px;">
+      <span class="opt" id="range-controls" hidden>定数の範囲
+        <span>
+          <input type="number" id="range-min" step="0.1" min="1" max="15.9" value="14.0"
+            style="width:64px;background:#1a2140;border:1px solid #3d4670;border-radius:6px;color:#e8ebf2;padding:4px 6px;" />
+          〜
+          <input type="number" id="range-max" step="0.1" min="1" max="15.9" value="15.0"
+            style="width:64px;background:#1a2140;border:1px solid #3d4670;border-radius:6px;color:#e8ebf2;padding:4px 6px;" />
+        </span>
+      </span>
+      <span class="opt" id="diff-controls" hidden>難易度
+        <select id="diff-filter">
+          <option value="">すべて</option>
+          <option value="0">Re:MASTER / ULTIMA / LUNATIC</option>
+          <option value="1">MASTER</option>
+          <option value="2">EXPERT</option>
+          <option value="3">ADVANCED</option>
+          <option value="4">BASIC</option>
+        </select>
+      </span>
+      <span class="opt" id="version-filter-controls" hidden>バージョン
+        <select id="version-filter"><option value="__all">すべて</option></select>
+      </span>
+      <span class="opt" id="score-filter-controls" hidden>達成
+        <select id="score-filter">
+          <option value="">すべて</option>
+          <option value="lt:SSS+">SSS+ 未達</option>
+          <option value="lt:SSS">SSS 未達</option>
+          <option value="lt:SS">SS 未達</option>
+          <option value="lt:S">S 未達</option>
+          <option value="ge:SSS+">SSS+ 達成</option>
+          <option value="ge:SSS">SSS 達成</option>
+          <option value="lt:FC">フルコンボ未達</option>
+          <option value="ge:FC">フルコンボ達成</option>
+          <option value="lt:AP">AP / AJ / AB 未達</option>
+          <option value="ge:AP">AP / AJ / AB 達成</option>
+        </select>
+      </span>
+      <span class="opt" id="version-sort-controls" hidden>並び
+        <select id="version-sort">
+          <option value="const">定数順</option>
+          <option value="diff">難易度順</option>
+          <option value="score">スコアの高い順</option>
+          <option value="scoreAsc">スコアの低い順</option>
+        </select>
+      </span>
+      <span class="opt" id="unplayed-controls" hidden><label><input type="checkbox" id="show-unplayed" />未プレイも出す</label></span>
+      </div>
+    </details>
     <div id="status"></div>
     <div id="rating-diff"></div>
     <details style="margin-bottom:14px;">

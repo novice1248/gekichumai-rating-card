@@ -4,6 +4,7 @@ import { MOCK_DATA } from './mock.js';
 import { GAME_META, recalcRating } from './tiers.js';
 import { constTableSongs, CT_MAX_SONGS, plateAt, versionChoices } from './render.js';
 import { PLATES, GLOBAL_EXCLUDE as PLATE_EXCLUDED_TITLES, allPlateProgress, plateLabel, plateChartStatus, playedIndex } from './plates.js';
+import { honorProgress } from './honor.js';
 
 const state = { maimai: null, chunithm: null, ongeki: null };
 const sigStates = { maimai: null, chunithm: null, ongeki: null };
@@ -163,7 +164,8 @@ function currentRange() {
   // 難易度の絞り込みは DIFF_ORDER の段の番号（空なら全部）
   const d = ctl('diff-filter').value;
   return { min: Number.isFinite(min) ? min : null, max: Number.isFinite(max) ? max : null, diff: d === '' ? null : Number(d),
-    sort: ctl('version-sort').value === 'diff' ? 'diff' : 'const',
+    sort: ctl('version-sort').value || 'const',
+    cond: ctl('score-filter').value || null,
     // 版の絞り込みはバージョン別のときだけ効かせる（定数表には選択が出ていない）
     version: effectiveLayout() === 'version' && ctl('version-filter').value !== VERSION_ALL ? ctl('version-filter').value : null };
 }
@@ -255,6 +257,25 @@ function unplayedBlocker(game, data) {
   if (!data?.extra || data.extraComplete === false) return '未プレイの表示には、全難易度がそろった全曲取得が必要です';
   if (sigStates[game] === 'invalid' || sigStates[game] === 'missing') return 'データの検証に失敗したため、未プレイは表示できません';
   return null;
+}
+
+/** チュウニズムの称号と OVER POWER の進捗。出せないときは理由を message に入れる */
+async function buildHonorView(mockOn) {
+  const data = mockOn ? MOCK_DATA.chunithm : state.chunithm;
+  if (!data) return { message: 'チュウニズムのデータがありません' };
+  // プレイ済みの譜面が欠けたデータで数えると、達成済みを未達成と出してしまう
+  if (!data.extra) return { message: '称号と OVER POWER には全曲取得が必要です（ブックマーク実行時に「全曲も取得する」を選んでください）' };
+  if (!mockOn && data.extraComplete === false) {
+    return { message: '全曲取得が一部の難易度しか取れていません。もう一度「全曲も取得する」で取得し直すと出ます' };
+  }
+  if (!mockOn && (sigStates.chunithm === 'invalid' || sigStates.chunithm === 'missing')) {
+    return { message: 'データの検証に失敗したため、称号と OVER POWER は表示できません' };
+  }
+  try {
+    return honorProgress(await loadSongDb('chunithm'), data);
+  } catch {
+    return { message: '楽曲DBの取得に失敗しました。時間をおいて再度お試しください' };
+  }
 }
 
 async function buildPlateView(mockOn) {
@@ -380,7 +401,8 @@ function effectiveLayout() {
 /** 定数表・バージョン別・プレートは1機種ずつ出す（プレートは maimai だけ）。カードのタブでは null */
 function toolGames() {
   if (currentView !== 'tools') return null;
-  const g = effectiveLayout() === 'plate' ? 'maimai' : ctl('tool-game').value;
+  const l = effectiveLayout();
+  const g = l === 'plate' ? 'maimai' : l === 'honor' ? 'chunithm' : ctl('tool-game').value;
   return { maimai: g === 'maimai', chunithm: g === 'chunithm', ongeki: g === 'ongeki' };
 }
 
@@ -420,10 +442,12 @@ async function rerender() {
   try {
     const plateView = layout === 'plate' && currentOpts().games.maimai
       ? await buildPlateView(mockOn) : null;
+    const honorView = layout === 'honor' ? await buildHonorView(mockOn) : null;
     if (mockOn) {
       await renderCard(canvas, structuredClone(MOCK_DATA), {
         ...currentOpts(),
         plateView,
+        honorView,
         sigStates: { maimai: 'valid', chunithm: 'valid', ongeki: 'valid' },
       });
     } else {
@@ -443,7 +467,7 @@ async function rerender() {
           }
         }
       }
-      await renderCard(canvas, viewState, { ...currentOpts(), plateView });
+      await renderCard(canvas, viewState, { ...currentOpts(), plateView, honorView });
     }
   } finally {
     rendering = false;
@@ -503,6 +527,23 @@ function showRatingDiff(mockOn) {
 
 ctl('mock-toggle').addEventListener('change', rerender);
 
+/** 畳んだままでも今の絞り込みが分かるよう、見出しに効いている条件を並べる */
+function filterSummary(layout) {
+  const parts = [];
+  const r = currentRange();
+  if (r.min != null || r.max != null) parts.push(`定数 ${r.min?.toFixed(1) ?? ''}〜${r.max?.toFixed(1) ?? ''}`);
+  const text = (id) => {
+    const el = ctl(id);
+    return el.options?.[el.selectedIndex]?.textContent ?? '';
+  };
+  if (r.diff != null) parts.push(text('diff-filter'));
+  if (layout === 'version' && r.version != null) parts.push(text('version-filter'));
+  if (r.cond) parts.push(text('score-filter'));
+  if (layout === 'version' && r.sort !== 'const') parts.push(text('version-sort'));
+  if (ctl('show-unplayed').checked) parts.push('未プレイも出す');
+  return `絞り込み・並び${parts.length ? `: ${parts.join(' / ')}` : ''}`;
+}
+
 // 操作欄は今のタブのものだけ出す。定数の範囲・プレートの選択は、その表示のときだけ出す
 function syncLayoutControls(layout) {
   for (const el of document.querySelectorAll('.card-only')) el.hidden = currentView !== 'card';
@@ -511,6 +552,9 @@ function syncLayoutControls(layout) {
     b.setAttribute('aria-selected', String(b.dataset.view === currentView));
   }
   ctl('range-controls').hidden = layout !== 'const' && layout !== 'version';
+  ctl('score-filter-controls').hidden = layout !== 'const' && layout !== 'version';
+  ctl('filter-panel').hidden = currentView !== 'tools' || (layout !== 'const' && layout !== 'version');
+  ctl('filter-summary').textContent = filterSummary(layout);
   ctl('unplayed-controls').hidden = layout !== 'const' && layout !== 'version';
   ctl('diff-controls').hidden = layout !== 'const' && layout !== 'version';
   ctl('version-sort-controls').hidden = layout !== 'version';
@@ -526,10 +570,14 @@ function syncLayoutControls(layout) {
       o.textContent = c.label;
       return o;
     }));
+    // 覚えていた版は、選択肢を作った後でないと戻せない
+    const want = vf.dataset.want;
+    delete vf.dataset.want;
+    if (want != null && [...vf.options].some((o) => o.value === want)) vf.value = want;
   }
   ctl('plate-controls').hidden = layout !== 'plate';
   // プレートは maimai だけなので、機種の選択は意味を持たない
-  ctl('tool-game').disabled = layout === 'plate';
+  ctl('tool-game').disabled = layout === 'plate' || layout === 'honor';
 }
 for (const b of document.querySelectorAll('#view-tabs button')) {
   b.addEventListener('click', () => {
@@ -570,6 +618,7 @@ for (const b of document.querySelectorAll('#view-tabs button')) {
     const name = plateUnder(e);
     if (!name || ps.value === name) return;
     ps.value = name;
+    saveUi();
     rerender();
   });
   canvas.addEventListener('mousemove', (e) => {
@@ -689,9 +738,41 @@ ctl('download').addEventListener('click', async () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 });
 
-for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'diff-filter', 'version-sort', 'version-filter', 'plate-show-rest', 'plate-kind', 'show-best', 'best-count', 'show-score', 'name-override',
+// 選んだ内容は覚えておき、開き直しても同じ表示に戻す（表示名は人に見せる画像ごとに変えるので覚えない）
+const UI_KEY = 'grc-ui';
+const UI_IDS = ['layout', 'tool-layout', 'show-unplayed', 'diff-filter', 'score-filter', 'version-sort', 'version-filter',
+  'plate-select', 'plate-kind', 'plate-show-rest', 'show-best', 'best-count', 'show-score', 'img-quality', 'filter-panel'];
+const uiValue = (el) => (el.tagName === 'DETAILS' ? el.open : el.type === 'checkbox' ? el.checked : el.value);
+function saveUi() {
+  try {
+    localStorage.setItem(UI_KEY, JSON.stringify(Object.fromEntries(UI_IDS.map((id) => [id, uiValue(ctl(id))]))));
+  } catch { /* 保存できなければ覚えないだけ */ }
+}
+{
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(UI_KEY) ?? '{}') ?? {};
+  } catch { /* 壊れていたら既定のまま */ }
+  for (const id of UI_IDS) {
+    const el = ctl(id);
+    const v = saved[id];
+    if (v == null) continue;
+    if (el.tagName === 'DETAILS') el.open = !!v;
+    else if (el.type === 'checkbox') el.checked = !!v;
+    else if (id === 'version-filter') el.dataset.want = String(v); // 選択肢は機種が決まってから作る
+    else if ([...(el.options ?? [])].some((o) => o.value === String(v))) el.value = String(v);
+  }
+}
+ctl('filter-panel').addEventListener('toggle', saveUi);
+ctl('img-quality').addEventListener('change', saveUi);
+ctl('plate-select').addEventListener('change', saveUi);
+
+for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'diff-filter', 'score-filter', 'version-sort', 'version-filter', 'plate-show-rest', 'plate-kind', 'show-best', 'best-count', 'show-score', 'name-override',
   'game-maimai', 'game-chunithm', 'game-ongeki']) {
-  ctl(id).addEventListener('change', rerender);
+  ctl(id).addEventListener('change', () => {
+    saveUi();
+    rerender();
+  });
 }
 
 // デバッグ用フック: コンソールやテストからデータ差し替え・PNG取得ができる
