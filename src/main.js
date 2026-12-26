@@ -189,6 +189,7 @@ function initRangeFromData() {
 const SONG_DB_URLS = {
   maimai: 'https://reiwa.f5.si/maimai_record.json',
   ongeki: 'https://reiwa.f5.si/ongeki_record.json',
+  chunithm: 'https://reiwa.f5.si/chunithm_record.json',
 };
 const songDbs = {};
 const songDbLoading = {};
@@ -216,7 +217,7 @@ async function loadSongDb(game = 'maimai') {
 
 // ---- 未プレイの譜面（定数表・バージョン別の「未プレイも出す」） ----
 const UNPLAYED_DIFF = {
-  BAS: 'BASIC', ADV: 'ADVANCED', EXP: 'EXPERT', MAS: 'MASTER', REMAS: 'Re:MASTER', LUN: 'LUNATIC',
+  BAS: 'BASIC', ADV: 'ADVANCED', EXP: 'EXPERT', MAS: 'MASTER', REMAS: 'Re:MASTER', LUN: 'LUNATIC', ULT: 'ULTIMA',
 };
 const normKey = (t) => (t ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 /** 定数DBにあって手元のデータに無い譜面。maimai は STD/DX を別譜面として数える */
@@ -233,7 +234,9 @@ function unplayedSongs(game, data, db) {
     if (played.has(keyOf(r.title, difficulty, r.is_dx))) continue;
     out.push({
       title: r.title, difficulty, level: r.const, isConstant: true, constUnknown: !!(r.is_unknown ?? r.unknown),
-      score: -1, ratingValue: 0, jacketUrl: null, jacketId: r.img ?? null, dx: !!r.is_dx,
+      score: -1, ratingValue: 0, jacketUrl: null,
+      // チュウニズムの定数DBの img は NET のジャケットのファイル名と別物で、引けない
+      jacketId: game === 'chunithm' ? null : r.img ?? null, dx: !!r.is_dx,
       version: r.version ?? null, unplayed: true,
     });
   }
@@ -241,7 +244,7 @@ function unplayedSongs(game, data, db) {
 }
 /** 未プレイを足せない理由（足せるなら null） */
 function unplayedBlocker(game, data) {
-  if (!SONG_DB_URLS[game]) return 'チュウニズムの未プレイ表示は未対応です';
+  if (!SONG_DB_URLS[game]) return 'この機種の未プレイ表示は未対応です';
   // 全曲取得が欠けたデータで数えると、プレイ済みの譜面を未プレイと出してしまう
   if (!data?.extra || data.extraComplete === false) return '未プレイの表示には、全難易度がそろった全曲取得が必要です';
   if (sigStates[game] === 'invalid' || sigStates[game] === 'missing') return 'データの検証に失敗したため、未プレイは表示できません';

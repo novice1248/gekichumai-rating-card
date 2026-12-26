@@ -602,9 +602,14 @@
   }
 
   async function run_chunithm() {
-  const VERSION = '0.2.0';
+  const VERSION = '0.3.0';
   const BASE = `${location.origin}/chuni-mobile/html/mobile`;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 全曲取得（任意）: 難易度ごとの楽曲別レコード（5ページ）も読む
+  const wantAll = (await window.__grcAsk?.('chunithm-all', '取得する範囲を選んでください', [
+    ['rating', 'レーティング対象曲のみ（速い）'],
+    ['all', '全曲も取得する（定数表・バージョン別用）'],
+  ])) === 'all';
   // 定数DBは24時間localStorageキャッシュ（reiwa.f5.si の「過度なリクエスト禁止」への配慮）
   const dbFetch = async (url) => {
     const KEY = 'grc-db-cache:' + url;
@@ -711,6 +716,9 @@
     return 0;
   };
   const d3 = (d) => d.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
+  // 全曲取得でも引くので try の外に置く（DBが取れなければ null のまま）
+  let dbByIdx = null;
+  let dbByTitle = null;
   try {
     console.log('[chunithm] 譜面定数DB取得中…');
     window.__grcProgress?.('譜面定数DBを取得中…');
@@ -721,6 +729,8 @@
       if (r.idx != null) byIdx.set(`${r.idx}|${d3(r.diff)}`, r);
       byTitle.set(`${r.title}|${d3(r.diff)}`, r);
     }
+    dbByIdx = byIdx;
+    dbByTitle = byTitle;
     for (const s of [...best, ...recent]) {
       const r = byIdx.get(`${s._idx}|${d3(s.difficulty)}`) ?? byTitle.get(`${s.title}|${d3(s.difficulty)}`);
       if (!r || typeof r.const !== 'number') continue;
@@ -830,6 +840,110 @@
     await sleep(400);
   }
 
+  // ---- 全曲取得: 難易度ごとの楽曲別レコードを読む ----
+  // 一覧は token 付きの POST（send<難易度>）で切り替わり、結果のページに全曲が並ぶ。
+  // 1難易度1リクエストで済むので、曲ごとの詳細ページは開かない（NET への負荷を増やさない）。
+  // そのためジャケットは付かない（一覧にジャケットが無く、定数DBの img は NET のファイル名と別物）
+  const extra = [];
+  let extraComplete = false;
+  let extraBuilt = false;
+  if (wantAll) {
+    const ORDER = [['Basic', 'BASIC'], ['Advanced', 'ADVANCED'], ['Expert', 'EXPERT'], ['Master', 'MASTER'], ['Ultima', 'ULTIMA']];
+    const okDiffs = new Set();
+    const rows = [];
+    let token = null;
+    try {
+      token = (await fetchDoc(`${BASE}/record/musicGenre/`)).querySelector('input[name="token"]')?.value ?? null;
+    } catch (e) {
+      console.warn('[chunithm] 楽曲別レコードを開けませんでした:', e.message);
+    }
+    const readDiff = async ([send, difficulty]) => {
+      if (!token) return;
+      try {
+        const res = await fetch(`${BASE}/record/musicGenre/send${send}`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ genre: '99', token }).toString(),
+        });
+        const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+        // 次の切り替えには、返ってきたページの token を使う
+        token = doc.querySelector('input[name="token"]')?.value ?? token;
+        const boxes = [...doc.querySelectorAll('.musiclist_box')];
+        // 一覧は未プレイ曲も並ぶので、1件も無ければ別ページ（エラー等）とみなす
+        if (!new URL(res.url).pathname.includes(`/record/musicGenre/${send.toLowerCase()}`) || boxes.length === 0) return;
+        okDiffs.add(difficulty);
+        for (const b of boxes) {
+          const score = parseInt(b.querySelector('.play_musicdata_highscore .text_b')?.textContent.replace(/,/g, '') ?? '', 10);
+          if (!Number.isFinite(score) || score <= 0) continue; // 未プレイ
+          const srcs = [...b.querySelectorAll('img')].map((i) => i.getAttribute('src') ?? '');
+          const hit = (re) => srcs.some((u) => re.test(u));
+          rows.push({
+            idx: b.querySelector('input[name="idx"]')?.value ?? null,
+            title: b.querySelector('.music_title')?.textContent.trim() ?? '',
+            difficulty,
+            score,
+            comboMark: hit(/alljustice(critical)?/i) ? 'AJ' : hit(/fullcombo|full_combo/i) ? 'FC' : null,
+            chainMark: hit(/fullchain2|fullchain_gold/i) ? 'FC2' : hit(/fullchain/i) ? 'FC1' : null,
+          });
+        }
+      } catch (e) {
+        console.warn('[chunithm] 一覧の読み取り失敗:', difficulty, e.message);
+      }
+    };
+    for (let i = 0; i < ORDER.length; i++) {
+      window.__grcProgress?.(`スコア一覧を読み込み中… ${i + 1}/${ORDER.length}`);
+      await sleep(1500);
+      await readDiff(ORDER[i]);
+    }
+    // 読めなかった難易度は1回だけ読み直す（1つ欠けただけで全ページを取り直させないため）
+    for (const o of ORDER.filter(([, d]) => !okDiffs.has(d))) {
+      window.__grcProgress?.(`スコア一覧を読み直し中… ${o[1]}`);
+      await sleep(1500);
+      await readDiff(o);
+    }
+    // 読めた難易度ぶんだけでも extra として送る。全難易度が揃ったかは extraComplete で持つ
+    extraBuilt = !!dbByIdx && rows.length > 0;
+    extraComplete = extraBuilt && ORDER.every(([, d]) => okDiffs.has(d));
+    if (extraBuilt) {
+      // 対象曲（ベスト・新曲枠）と重なる譜面は除く
+      const inTarget = new Set([...best, ...recent].map((s) => `${s._idx}|${s.difficulty}`));
+      let noConst = 0;
+      for (const r of rows) {
+        if (inTarget.has(`${r.idx}|${r.difficulty}`)) continue;
+        const d = dbByIdx.get(`${r.idx}|${d3(r.difficulty)}`) ?? dbByTitle.get(`${r.title}|${d3(r.difficulty)}`);
+        if (!d || typeof d.const !== 'number' || !(d.const > 0)) {
+          noConst++;
+          continue;
+        }
+        extra.push({
+          title: r.title,
+          difficulty: r.difficulty,
+          level: d.const,
+          isConstant: true,
+          constUnknown: !!(d.is_unknown ?? d.unknown),
+          score: r.score,
+          ratingValue: Math.floor(singleRating(d.const, r.score) * 100) / 100,
+          jacketUrl: null,
+          version: d.version ?? null,
+          comboMark: r.comboMark,
+          chainMark: r.chainMark,
+        });
+      }
+      console.log(`[chunithm] 全曲: 一覧${rows.length}譜面 / 対象外${extra.length}譜面 / 定数DBに無い${noConst}` +
+        (extraComplete ? '' : ' / ⚠一部の難易度が未取得'));
+    }
+    if (!extraComplete) {
+      const missing = ORDER.filter(([, d]) => !okDiffs.has(d)).map(([, d]) => d);
+      console.warn('[chunithm] 全曲取得は一部のみ。読めなかった難易度:', missing.join(', ') || '(定数DB取得失敗)');
+      const note = extraBuilt
+        ? `全曲取得は一部のみ（${missing.join('/') || '定数DB'}が未取得）。定数表・バージョン別には使えます`
+        : '全曲取得に失敗しました。対象曲のみ送ります';
+      window.__grcProgress?.(note);
+      window.__grcNote = note; // 完了の画面にも残す（進捗表示はすぐ上書きされる）
+    }
+  }
+
   console.log('[chunithm] 詳細ページのアイコン:', [...lampIcons].sort().join(', ') || '(なし)');
   if (lampBlockMiss > 0) {
     console.warn(`[chunithm] ${lampBlockMiss}曲で対象難易度のブロックが見つからず、マークを付けませんでした（NET側の構造変更の可能性）`);
@@ -844,11 +958,17 @@
     best: strip(best),
     recent: strip(recent),
   };
+  // 全曲取得を選んで一覧とDBが読めたときだけ付ける（空でも「取得した」ことが伝わる）
+  if (extraBuilt) {
+    out.extra = extra;
+    out.extraComplete = extraComplete;
+  }
 
   // 簡易チェックサム（気休めの抑止。コードを読める人には偽造可能 → docs/specs.md）
   const sigOf = (o) => {
     const src = JSON.stringify([o.game, o.playerName, o.rating, o.fetchedAt,
-      ...['best', 'recent'].map((k) => (o[k] || []).map((s) => [s.title, s.difficulty, s.score, s.ratingValue]))
+      ...['best', 'recent', ...(o.extra ? ['extra'] : [])]
+        .map((k) => (o[k] || []).map((s) => [s.title, s.difficulty, s.score, s.ratingValue]))
     ]) + ':gekichumai-rating-card:v1';
     let h = 5381;
     for (let i = 0; i < src.length; i++) h = ((h * 33) ^ src.charCodeAt(i)) >>> 0;

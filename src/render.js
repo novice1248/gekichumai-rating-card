@@ -1400,7 +1400,11 @@ const VERSION_ORDER = {
     'Re:Fresh Act.2', 'Re:Fresh', 'bright MEMORY Act.3', 'bright MEMORY Act.2', 'bright MEMORY Act.1',
     'bright', 'R.E.D. PLUS', 'R.E.D.', 'SUMMER PLUS', 'SUMMER', 'PLUS', '',
   ],
-  chunithm: [],
+  chunithm: [
+    'X-VERSE-X', 'X-VERSE', 'VERSE', 'LUMINOUS PLUS', 'LUMINOUS', 'SUN PLUS', 'SUN', 'NEW PLUS', 'NEW',
+    'PARADISE LOST', 'PARADISE', 'CRYSTAL PLUS', 'CRYSTAL', 'AMAZON PLUS', 'AMAZON',
+    'STAR PLUS', 'STAR', 'AIR PLUS', 'AIR', 'PLUS', '',
+  ],
 };
 function versionIndex(game, v) {
   const order = VERSION_ORDER[game] ?? [];
