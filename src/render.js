@@ -1678,7 +1678,10 @@ function plateSections(view, W) {
   const rest = open.slice(PL_TOP_N);
   const hDone = done.length ? PL_HEAD_H + Math.ceil(done.length / PL_DONE_COLS) * PL_DONE_H + 14 : 0;
   const hTop = top.length ? PL_HEAD_H + Math.ceil(top.length / 2) * (PL_CARD_H + PL_CARD_GAP) + 10 : 0;
-  const hRest = rest.length ? PL_HEAD_H + Math.ceil(rest.length / PL_CHIP_COLS) * PL_CHIP_H + 14 : 0;
+  // 未達成が多いと一覧だけで画面を占めるので、既定では件数だけの1行に畳む
+  const hRest = !rest.length ? 0
+    : view.showRest ? PL_HEAD_H + Math.ceil(rest.length / PL_CHIP_COLS) * PL_CHIP_H + 14
+    : PL_HEAD_H + 6;
 
   // 選んだプレートの残り譜面。難易度ごとに行を改める（定数表と同じ並べ方）
   const tiles = [];
@@ -1824,7 +1827,10 @@ async function drawPlateView(ctx, W, H, dataByGame, view, { nameOverride, sigSta
     ty += Math.ceil(s.top.length / 2) * (PL_CARD_H + PL_CARD_GAP) + 10;
   }
 
-  if (s.rest.length) {
+  if (s.rest.length && !view.showRest) {
+    drawPlateHead(ctx, x, ty, 'そのほか', `${s.rest.length}件（残り ${s.rest[0].left}〜${s.rest[s.rest.length - 1].left} 譜面）`);
+    ty += PL_HEAD_H + 6;
+  } else if (s.rest.length) {
     drawPlateHead(ctx, x, ty, 'そのほか');
     ty += PL_HEAD_H;
     const cw = w / PL_CHIP_COLS;

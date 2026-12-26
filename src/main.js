@@ -268,7 +268,7 @@ async function buildPlateView(mockOn) {
     const remaining = [...pr.remaining].sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
     selected = { plate: pick.plate, kind: pick.kind, label: plateLabel(pick.plate, pick.kind), remaining, byDiff: pr.byDiff };
   }
-  return { rows, selected };
+  return { rows, selected, showRest: document.getElementById('plate-show-rest').checked };
 }
 
 async function idbClear() {
@@ -623,7 +623,7 @@ document.getElementById('download').addEventListener('click', async () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 });
 
-for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'show-best', 'best-count', 'show-score', 'name-override',
+for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'plate-show-rest', 'show-best', 'best-count', 'show-score', 'name-override',
   'game-maimai', 'game-chunithm', 'game-ongeki']) {
   document.getElementById(id).addEventListener('change', rerender);
 }
