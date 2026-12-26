@@ -4,6 +4,7 @@ import { MOCK_DATA } from './mock.js';
 import { GAME_META, recalcRating } from './tiers.js';
 import { constTableSongs, CT_MAX_SONGS, plateAt, versionChoices } from './render.js';
 import { PLATES, GLOBAL_EXCLUDE as PLATE_EXCLUDED_TITLES, allPlateProgress, plateLabel, plateChartStatus, playedIndex } from './plates.js';
+import { honorProgress } from './honor.js';
 
 const state = { maimai: null, chunithm: null, ongeki: null };
 const sigStates = { maimai: null, chunithm: null, ongeki: null };
@@ -147,6 +148,7 @@ function ctl(id) {
   return document.createElement('input');
 }
 
+const pressedDiffs = () => [...document.querySelectorAll('#diff-chips [aria-pressed="true"]')].map((b) => Number(b.dataset.diff));
 const RANGE_KEY = 'grc-const-range';
 function loadRange() {
   try {
@@ -160,10 +162,11 @@ const VERSION_ALL = '__all';
 function currentRange() {
   const min = parseFloat(ctl('range-min').value);
   const max = parseFloat(ctl('range-max').value);
-  // 難易度の絞り込みは DIFF_ORDER の段の番号（空なら全部）
-  const d = ctl('diff-filter').value;
-  return { min: Number.isFinite(min) ? min : null, max: Number.isFinite(max) ? max : null, diff: d === '' ? null : Number(d),
-    sort: ctl('version-sort').value === 'diff' ? 'diff' : 'const',
+  // 難易度の絞り込みは DIFF_ORDER の段の番号の並び（何も選んでいなければ全部）
+  const ds = pressedDiffs();
+  return { min: Number.isFinite(min) ? min : null, max: Number.isFinite(max) ? max : null, diff: ds.length ? ds : null,
+    sort: ctl('version-sort').value || 'const',
+    cond: ctl('score-filter').value || null,
     // 版の絞り込みはバージョン別のときだけ効かせる（定数表には選択が出ていない）
     version: effectiveLayout() === 'version' && ctl('version-filter').value !== VERSION_ALL ? ctl('version-filter').value : null };
 }
@@ -255,6 +258,25 @@ function unplayedBlocker(game, data) {
   if (!data?.extra || data.extraComplete === false) return '未プレイの表示には、全難易度がそろった全曲取得が必要です';
   if (sigStates[game] === 'invalid' || sigStates[game] === 'missing') return 'データの検証に失敗したため、未プレイは表示できません';
   return null;
+}
+
+/** チュウニズムの称号と OVER POWER の進捗。出せないときは理由を message に入れる */
+async function buildHonorView(mockOn) {
+  const data = mockOn ? MOCK_DATA.chunithm : state.chunithm;
+  if (!data) return { message: 'チュウニズムのデータがありません' };
+  // プレイ済みの譜面が欠けたデータで数えると、達成済みを未達成と出してしまう
+  if (!data.extra) return { message: '称号と OVER POWER には全曲取得が必要です（ブックマーク実行時に「全曲も取得する」を選んでください）' };
+  if (!mockOn && data.extraComplete === false) {
+    return { message: '全曲取得が一部の難易度しか取れていません。もう一度「全曲も取得する」で取得し直すと出ます' };
+  }
+  if (!mockOn && (sigStates.chunithm === 'invalid' || sigStates.chunithm === 'missing')) {
+    return { message: 'データの検証に失敗したため、称号と OVER POWER は表示できません' };
+  }
+  try {
+    return honorProgress(await loadSongDb('chunithm'), data, versionChoices('chunithm').map((c) => c.value));
+  } catch {
+    return { message: '楽曲DBの取得に失敗しました。時間をおいて再度お試しください' };
+  }
 }
 
 async function buildPlateView(mockOn) {
@@ -369,6 +391,8 @@ function syncToolGame() {
 }
 ctl('tool-game').addEventListener('change', (e) => {
   e.target.dataset.touched = '1';
+  // 版の名前は機種をまたいで同じもの（PLUS など）があるので、前の機種の絞り込みを持ち越さない
+  ctl('version-filter').value = VERSION_ALL;
   try {
     localStorage.setItem(TOOL_GAME_KEY, e.target.value);
   } catch { /* 覚えられなくても切り替えはできる */ }
@@ -380,7 +404,8 @@ function effectiveLayout() {
 /** 定数表・バージョン別・プレートは1機種ずつ出す（プレートは maimai だけ）。カードのタブでは null */
 function toolGames() {
   if (currentView !== 'tools') return null;
-  const g = effectiveLayout() === 'plate' ? 'maimai' : ctl('tool-game').value;
+  const l = effectiveLayout();
+  const g = l === 'plate' ? 'maimai' : l === 'honor' ? 'chunithm' : ctl('tool-game').value;
   return { maimai: g === 'maimai', chunithm: g === 'chunithm', ongeki: g === 'ongeki' };
 }
 
@@ -420,10 +445,12 @@ async function rerender() {
   try {
     const plateView = layout === 'plate' && currentOpts().games.maimai
       ? await buildPlateView(mockOn) : null;
+    const honorView = layout === 'honor' ? await buildHonorView(mockOn) : null;
     if (mockOn) {
       await renderCard(canvas, structuredClone(MOCK_DATA), {
         ...currentOpts(),
         plateView,
+        honorView,
         sigStates: { maimai: 'valid', chunithm: 'valid', ongeki: 'valid' },
       });
     } else {
@@ -443,7 +470,7 @@ async function rerender() {
           }
         }
       }
-      await renderCard(canvas, viewState, { ...currentOpts(), plateView });
+      await renderCard(canvas, viewState, { ...currentOpts(), plateView, honorView });
     }
   } finally {
     rendering = false;
@@ -508,9 +535,11 @@ function syncLayoutControls(layout) {
   for (const el of document.querySelectorAll('.card-only')) el.hidden = currentView !== 'card';
   for (const el of document.querySelectorAll('.tool-only')) el.hidden = currentView !== 'tools';
   for (const b of document.querySelectorAll('#view-tabs button')) {
-    b.setAttribute('aria-selected', String(b.dataset.view === currentView));
+    b.setAttribute('aria-selected', String(b.dataset.tab === (currentView === 'card' ? 'card' : layout)));
   }
+  syncPickers(layout);
   ctl('range-controls').hidden = layout !== 'const' && layout !== 'version';
+  ctl('score-filter-controls').hidden = layout !== 'const' && layout !== 'version';
   ctl('unplayed-controls').hidden = layout !== 'const' && layout !== 'version';
   ctl('diff-controls').hidden = layout !== 'const' && layout !== 'version';
   ctl('version-sort-controls').hidden = layout !== 'version';
@@ -526,20 +555,96 @@ function syncLayoutControls(layout) {
       o.textContent = c.label;
       return o;
     }));
+    // 覚えていた版は、選択肢を作った後でないと戻せない
+    const want = vf.dataset.want;
+    delete vf.dataset.want;
+    if (want != null && [...vf.options].some((o) => o.value === want)) vf.value = want;
   }
   ctl('plate-controls').hidden = layout !== 'plate';
   // プレートは maimai だけなので、機種の選択は意味を持たない
-  ctl('tool-game').disabled = layout === 'plate';
+  ctl('tool-game').disabled = layout === 'plate' || layout === 'honor';
 }
 for (const b of document.querySelectorAll('#view-tabs button')) {
   b.addEventListener('click', () => {
-    currentView = b.dataset.view;
+    // 配信の切り替わり目で古いHTMLと組み合わさると、タブは data-view（card / tools）しか持たない
+    const tab = b.dataset.tab ?? b.dataset.view;
+    currentView = tab === 'card' ? 'card' : 'tools';
+    if (b.dataset.tab && currentView === 'tools') ctl('tool-layout').value = tab;
     try {
       localStorage.setItem(VIEW_KEY, currentView);
     } catch { /* 覚えられなくても切り替えはできる */ }
+    saveUi();
     rerender();
   });
 }
+
+// ---- 機種のボタン・難易度の札・定数のワンタップ ----
+// 「13+」の境目は機種で違う（maimai は .6 から、チュウニズムは .5 から、オンゲキは .7 から）
+const PLUS_FROM = { maimai: 6, chunithm: 5, ongeki: 7 };
+const DIFF0_LABEL = { maimai: 'Re:M', chunithm: 'ULT', ongeki: 'LUN' };
+function quickRanges(game) {
+  const p = PLUS_FROM[game] ?? 5;
+  const out = [];
+  for (const n of [12, 13, 14]) {
+    out.push({ label: String(n), min: n, max: n + (p - 1) / 10 }, { label: `${n}+`, min: n + p / 10, max: n + 0.9 });
+  }
+  out.push({ label: '15', min: 15, max: 15.9 });
+  return out;
+}
+function syncPickers(layout) {
+  const games = toolGames();
+  const game = games ? Object.keys(games).find((g) => games[g]) : ctl('tool-game').value;
+  for (const b of document.querySelectorAll('#game-seg button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.game === game));
+    // プレートは maimai、称号はチュウニズムだけなので選べない
+    b.disabled = layout === 'plate' || layout === 'honor';
+  }
+  const chips = document.getElementById('diff-chips');
+  if (chips) {
+    chips.classList.toggle('any', pressedDiffs().length > 0);
+    const top = chips.querySelector('[data-diff="0"]');
+    if (top) top.textContent = DIFF0_LABEL[game] ?? 'Re:M';
+  }
+  const quick = document.getElementById('range-quick');
+  if (quick) {
+    if (quick.dataset.game !== game) {
+      quick.dataset.game = game;
+      quick.replaceChildren(...quickRanges(game).map((q) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = q.label;
+        b.dataset.min = q.min.toFixed(1);
+        b.dataset.max = q.max.toFixed(1);
+        return b;
+      }));
+    }
+    const r = currentRange();
+    for (const b of quick.children) {
+      b.setAttribute('aria-pressed', String(r.min?.toFixed(1) === b.dataset.min && r.max?.toFixed(1) === b.dataset.max));
+    }
+  }
+}
+for (const b of document.querySelectorAll('#game-seg button')) {
+  b.addEventListener('click', () => {
+    const sel = ctl('tool-game');
+    sel.value = b.dataset.game;
+    sel.dispatchEvent(new Event('change'));
+  });
+}
+for (const b of document.querySelectorAll('#diff-chips button')) {
+  b.addEventListener('click', () => {
+    b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
+    saveUi();
+    rerender();
+  });
+}
+document.getElementById('range-quick')?.addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  ctl('range-min').value = b.dataset.min;
+  ctl('range-max').value = b.dataset.max;
+  ctl('range-min').dispatchEvent(new Event('change'));
+});
 {
   const r = loadRange();
   if (r) {
@@ -570,6 +675,7 @@ for (const b of document.querySelectorAll('#view-tabs button')) {
     const name = plateUnder(e);
     if (!name || ps.value === name) return;
     ps.value = name;
+    saveUi();
     rerender();
   });
   canvas.addEventListener('mousemove', (e) => {
@@ -689,9 +795,46 @@ ctl('download').addEventListener('click', async () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 });
 
-for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'diff-filter', 'version-sort', 'version-filter', 'plate-show-rest', 'plate-kind', 'show-best', 'best-count', 'show-score', 'name-override',
+// 選んだ内容は覚えておき、開き直しても同じ表示に戻す（表示名は人に見せる画像ごとに変えるので覚えない）
+const UI_KEY = 'grc-ui';
+const UI_IDS = ['layout', 'tool-layout', 'show-unplayed', 'score-filter', 'version-sort', 'version-filter',
+  'plate-select', 'plate-kind', 'plate-show-rest', 'show-best', 'best-count', 'show-score', 'img-quality'];
+const uiValue = (el) => (el.type === 'checkbox' ? el.checked : el.value);
+function saveUi() {
+  try {
+    localStorage.setItem(UI_KEY, JSON.stringify({
+      ...Object.fromEntries(UI_IDS.map((id) => [id, uiValue(ctl(id))])), diffs: pressedDiffs(),
+    }));
+  } catch { /* 保存できなければ覚えないだけ */ }
+}
+{
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(UI_KEY) ?? '{}') ?? {};
+  } catch { /* 壊れていたら既定のまま */ }
+  for (const id of UI_IDS) {
+    const el = ctl(id);
+    const v = saved[id];
+    if (v == null) continue;
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (id === 'version-filter') el.dataset.want = String(v); // 選択肢は機種が決まってから作る
+    else if ([...(el.options ?? [])].some((o) => o.value === String(v))) el.value = String(v);
+  }
+  if (Array.isArray(saved.diffs)) {
+    for (const b of document.querySelectorAll('#diff-chips button')) {
+      b.setAttribute('aria-pressed', String(saved.diffs.includes(Number(b.dataset.diff))));
+    }
+  }
+}
+ctl('img-quality').addEventListener('change', saveUi);
+ctl('plate-select').addEventListener('change', saveUi);
+
+for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'score-filter', 'version-sort', 'version-filter', 'plate-show-rest', 'plate-kind', 'show-best', 'best-count', 'show-score', 'name-override',
   'game-maimai', 'game-chunithm', 'game-ongeki']) {
-  ctl(id).addEventListener('change', rerender);
+  ctl(id).addEventListener('change', () => {
+    saveUi();
+    rerender();
+  });
 }
 
 // デバッグ用フック: コンソールやテストからデータ差し替え・PNG取得ができる
@@ -706,7 +849,7 @@ window.__card = {
   async setOpts(opts) {
     for (const [k, v] of Object.entries(opts)) {
       // layout は表示の種類でタブとセレクトが分かれるので、合う方へ振り分ける
-      const tool = k === 'layout' && ['const', 'version', 'plate'].includes(v);
+      const tool = k === 'layout' && ['const', 'version', 'plate', 'honor'].includes(v);
       if (k === 'layout') currentView = tool ? 'tools' : 'card';
       // 部品に対応しないキーは無視する（ctl だと代役を返して読み込み直しまで走る）
       const el = document.getElementById(tool ? 'tool-layout' : k);

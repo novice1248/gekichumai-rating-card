@@ -25,6 +25,35 @@ const ONGEKI_RANKS = [
 
 const TABLES = { maimai: MAIMAI_RANKS, chunithm: CHUNITHM_RANKS, ongeki: ONGEKI_RANKS };
 
+/** そのランクに届く最低スコア（その機種に無いランク名なら null） */
+export function rankMin(game, rank) {
+  return TABLES[game]?.find(([, r]) => r === rank)?.[0] ?? null;
+}
+
+// フルコンボ系（FC）と、その上の AP / AJ / AB 系のマーク。機種で持ち方が違う
+const FC_MARKS = new Set(['FC', 'FC+', 'AP', 'AP+', 'AJ', 'AJC', 'AB', 'AB+']);
+const AP_MARKS = new Set(['AP', 'AP+', 'AJ', 'AJC', 'AB', 'AB+']);
+/**
+ * 「SSS 未達」「フルコンボ達成」のような条件に譜面が合うか。
+ * cond は "lt:SSS" / "ge:FC" の形。未プレイ（score < 0）は未達に入れる
+ */
+export function meetsCond(game, song, cond) {
+  if (!cond) return true;
+  const [op, name] = cond.split(':');
+  let reached;
+  if (name === 'FC' || name === 'AP') {
+    const set = name === 'FC' ? FC_MARKS : AP_MARKS;
+    // マークが読めなかった譜面でも、理論値なら達成している
+    const perfect = (game === 'chunithm' || game === 'ongeki') && song.score >= 1010000;
+    reached = perfect || set.has(song.comboMark) || set.has(song.clearMark);
+  } else {
+    const min = rankMin(game, name);
+    if (min == null) return true; // その機種に無いランクでは絞らない
+    reached = song.score >= min;
+  }
+  return op === 'ge' ? reached : !reached;
+}
+
 /**
  * @param {"maimai"|"chunithm"|"ongeki"} game
  * @param {number} score
