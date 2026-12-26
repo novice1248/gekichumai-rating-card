@@ -107,6 +107,7 @@ python3 bin/build-unified.py
 ```
 
 - 仕様の根拠・出典・未確認事項は [docs/specs.md](docs/specs.md) に集約
+- 利用者向けの変更は [CHANGELOG.md](CHANGELOG.md) に書く
 - レーティング段位・ゲキチュ“ウマイ”度・枠定員は `src/tiers.js`、スコアランクは
   `src/rank.js`、プレートの条件は `src/plates.js`、OVER POWER と称号は `src/honor.js`。ゲームのバージョンアップでズレたらそこだけ直す
 - NETサイトのHTML構造への依存は `bookmarklets/` に隔離。壊れたらそこだけ直す
