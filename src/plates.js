@@ -111,15 +111,24 @@ export function playedIndex(data) {
 export function versionIndex(versionCharts) {
   if (!Array.isArray(versionCharts) || !versionCharts.length) return null;
   const m = new Map();
-  for (const { v, charts } of versionCharts) {
-    for (const [title, dx] of charts ?? []) {
-      const k = `${norm(title)}|${dx ? 1 : 0}`;
+  for (const e of versionCharts) {
+    // 形の崩れた一覧（手で書いたファイル等）は丸ごと使わず、定数DBの版で数える方に倒す
+    if (!e || !Number.isInteger(e.v) || !Array.isArray(e.charts)) return null;
+    // NET が選択肢の番号を振り直すと全プレートがずれる。番号と版の名前が合わなければ使わない
+    const want = NET_VERSIONS[e.v];
+    if (want !== undefined && typeof e.name === 'string' && e.name !== netLabel(want)) return null;
+    for (const c of e.charts) {
+      if (!Array.isArray(c) || typeof c[0] !== 'string') return null;
+      const k = `${norm(c[0])}|${c[1] ? 1 : 0}`;
       if (!m.has(k)) m.set(k, new Set());
-      m.get(k).add(v);
+      m.get(k).add(e.v);
     }
   }
   return m;
 }
+// NET の選択肢の表記（定数DBの版の表記から）
+const netLabel = (v) => (v === '' ? 'maimai' : v === 'PLUS' ? 'maimai PLUS'
+  : v === 'でらっくす' || v === 'でらっくす PLUS' ? v : v.replace(/^でらっくす /, ''));
 
 /** プレートの対象譜面。vidx（versionIndex の結果）があれば NET の一覧で、無ければ定数DBの版で決める */
 export function plateCharts(db, plate, vidx = null) {
@@ -130,13 +139,13 @@ export function plateCharts(db, plate, vidx = null) {
   for (const r of db) {
     const difficulty = DB_DIFF[r.diff];
     if (!difficulty || !diffs.has(difficulty)) continue;
-    if (vidx) {
-      let at = vidx.get(`${norm(r.title)}|${r.is_dx ? 1 : 0}`);
-      if (!at) continue;
+    let at = vidx?.get(`${norm(r.title)}|${r.is_dx ? 1 : 0}`);
+    if (at) {
       // 同じ曲名の別の曲が複数の版にあるときは、定数DBの版と合う方だけに入れる
       const own = NET_VERSIONS.indexOf(r.version ?? '');
       if (at.size > 1 && at.has(own)) at = new Set([own]);
       if (![...at].some((v) => nets.has(v))) continue;
+      // 一覧に無い譜面（NET と定数DBで曲名の表記が違う等）は、落とさず定数DBの版で数える
     } else if (!vs.has(r.version ?? '')) continue;
     if (plate.stdOnly && r.is_dx) continue;
     if (GLOBAL_EXCLUDE.has(r.title)) continue;

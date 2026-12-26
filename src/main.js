@@ -329,7 +329,7 @@ async function buildPlateView(mockOn) {
     };
   }
   // 版ごとの一覧を持たない古いデータは、後から足された DX 譜面を数えられない
-  const note = mockOn || data.versionCharts?.length ? null
+  const note = mockOn || versionIndex(data.versionCharts) ? null
     : '旧筐体の曲に後から追加されたでらっくす譜面を数えていません。もう一度「全曲も取得する」で取得すると正しい数になります';
   return { rows, selected, showRest: ctl('plate-show-rest').checked, note };
 }

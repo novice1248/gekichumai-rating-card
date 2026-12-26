@@ -323,14 +323,21 @@
         const res = await fetch(`${location.origin}/maimai-mobile/record/musicVersion/${path}`);
         return new DOMParser().parseFromString(await res.text(), 'text/html');
       };
+      // この一覧は fetch で読める（2026-12-26 に実機で全28版を確認。ジャンル別の一覧と違い iframe は要らない）
       const top = await parse('');
       const versions = [...(top.querySelector('select[name="version"]')?.options ?? [])]
         .map((o) => ({ v: Number(o.value), name: o.textContent.trim() })).filter((o) => Number.isInteger(o.v));
+      if (!versions.length) throw new Error('版の選択肢が読めない');
       const lists = [];
       for (const [i, ver] of versions.entries()) {
         window.__grcProgress?.(`プレートの対象曲を読み込み中… ${i + 1}/${versions.length}`);
         await sleep(1200);
-        const doc = await parse(`search/?version=${ver.v}&diff=3`);
+        let doc = await parse(`search/?version=${ver.v}&diff=3`);
+        // 1ページ落ちただけで全部を捨てないよう、空なら1回だけ読み直す
+        if (!doc.querySelector('.music_name_block')) {
+          await sleep(2500);
+          doc = await parse(`search/?version=${ver.v}&diff=3`);
+        }
         const charts = [...doc.querySelectorAll('.music_name_block')].map((nameEl) => {
           // この一覧では DX/STD のアイコンがスコア枠の中にある（ジャンル別の一覧と違い、枠の親は
           // ページ全体なので、親まで広げると他の曲のアイコンを拾う）
@@ -346,6 +353,8 @@
       if (lists.length) versionCharts = lists;
     } catch (e) {
       console.warn('[maimai] 版ごとの一覧を読めませんでした（プレートは定数DBの版で数えます）:', e.message);
+      // 黙って落とすと、ツールが「取り直して」と出し続ける理由が利用者に分からない
+      window.__grcNote = 'プレートの対象曲の一覧を読めませんでした。プレートは一部の譜面を数えずに出ます（もう一度取得すると直ることがあります）';
     }
   }
 
