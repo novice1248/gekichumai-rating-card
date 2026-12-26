@@ -1256,14 +1256,17 @@ async function drawTile(ctx, x, y, w, game, meta, song, index, showScore, mode, 
 // プラチナ枠はスコアの意味が違う（PS）ので混ぜない
 const CT_LABEL_W = 70;
 const CT_GAP = 8;
-const CT_TITLE_H = 18;
+const CT_TITLE_H = 20;
 const CT_ROW_GAP = 8;
-const CT_COLS = 12;
-const CT_MAX_ROWS = 160;
+// タイルはレーティングカード（全枠）のタイルと同じ大きさにする。画像の幅も全枠の
+// 標準（10列）に合わせるので、画面でもカードと同じ大きさに見える
+const CT_TILE = 150;
+export const TABLE_W = GRID_SIDE * 2 + 10 * CT_TILE + 9 * 14;
+// 1行が高くなったぶん、縦に伸びすぎて画像全体が縮小されないよう行数の上限は低めにする
+const CT_MAX_ROWS = 100;
 
-function ctTileW(W, groupBy = 'const') {
-  const avail = W - GRID_SIDE * 2;
-  return (avail - ctLabelW(groupBy) - CT_GAP * CT_COLS) / CT_COLS;
+function ctTileW() {
+  return CT_TILE;
 }
 
 /** ラベル（定数 or バージョン）とタイルの配置（セクション内容の左上を原点とする） */
@@ -1606,7 +1609,7 @@ async function drawConstTile(ctx, x, y, w, game, meta, song) {
     ctx.fillText('未プレイ', x + w / 2, y + w - Math.round(w * 0.17) - 10);
     ctx.textAlign = 'left';
     ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.font = `600 11px ${FONT}`;
+    ctx.font = `600 13px ${FONT}`;
     ctx.fillText(truncate(ctx, song.title, w), x, y + w + 4);
     return;
   }
@@ -1634,7 +1637,7 @@ async function drawConstTile(ctx, x, y, w, game, meta, song) {
   ctx.restore();
 
   ctx.fillStyle = 'rgba(255,255,255,0.9)';
-  ctx.font = `600 11px ${FONT}`;
+  ctx.font = `600 13px ${FONT}`;
   ctx.fillText(truncate(ctx, song.title, w), x, y + w + 4);
 }
 
@@ -2032,7 +2035,7 @@ export async function renderCard(canvas, dataByGame, opts = {}) {
   await Promise.all([preloadJackets(dataByGame, bestCount, songsByGame), preloadLogos()]);
 
   const { W: gridW, cols } = gridLayoutOf(bestCount, dataByGame);
-  const W = layout === 'grid' ? gridW : CARD_W;
+  const W = layout === 'grid' ? gridW : isTable || layout === 'plate' ? TABLE_W : CARD_W;
   const H = layout === 'grid' ? gridTotalHeight(dataByGame, bestCount, W, cols)
     : isTable ? ctTotalHeight(dataByGame, W, opts.sigStates, tableRange, groupBy)
       : layout === 'plate' ? plateViewHeight(opts.plateView ?? { rows: [], message: 'データがありません' }, W)
