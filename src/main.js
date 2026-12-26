@@ -3,7 +3,7 @@ import { validateGameData, verifySignature } from './schema.js';
 import { MOCK_DATA } from './mock.js';
 import { GAME_META, recalcRating } from './tiers.js';
 import { constTableSongs, CT_MAX_SONGS, plateAt, versionChoices } from './render.js';
-import { PLATES, GLOBAL_EXCLUDE as PLATE_EXCLUDED_TITLES, allPlateProgress, plateLabel, plateChartStatus, playedIndex } from './plates.js';
+import { PLATES, GLOBAL_EXCLUDE as PLATE_EXCLUDED_TITLES, allPlateProgress, plateLabel, plateChartStatus, playedIndex, versionIndex } from './plates.js';
 import { honorProgress } from './honor.js';
 
 const state = { maimai: null, chunithm: null, ongeki: null };
@@ -315,7 +315,7 @@ async function buildPlateView(mockOn) {
     // 真将のように存在しない種類を選んだら、まとめの一覧にすり替えず「無い」と出す
     const kindMissing = kf && !kindFilter ? kf : null;
     // 4種類を1つの一覧にまとめる: どれかの種類が残っている譜面を1枚ずつ出す
-    const remaining = plateChartStatus(db, playedIndex(data), plate)
+    const remaining = plateChartStatus(db, playedIndex(data), plate, versionIndex(data.versionCharts))
       .filter((c) => !kindMissing && (kindFilter ? !c.ok[kindFilter] : plate.kinds.some((k) => !c.ok[k])))
       .sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
     selected = {
@@ -328,7 +328,10 @@ async function buildPlateView(mockOn) {
       remaining,
     };
   }
-  return { rows, selected, showRest: ctl('plate-show-rest').checked };
+  // 版ごとの一覧を持たない古いデータは、後から足された DX 譜面を数えられない
+  const note = mockOn || versionIndex(data.versionCharts) ? null
+    : '旧筐体の曲に後から追加されたでらっくす譜面を数えていません。もう一度「全曲も取得する」で取得すると正しい数になります';
+  return { rows, selected, showRest: ctl('plate-show-rest').checked, note };
 }
 
 async function idbClear() {
