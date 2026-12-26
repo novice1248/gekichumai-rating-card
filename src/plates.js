@@ -5,6 +5,9 @@
 //   - でらっくす以降の版でSTD譜面とDX譜面のどちらも対象かは未確認。定数DBの各譜面行が持つ
 //     version で数えている（行ごとに収録版が付くので、版に属する譜面だけが数に入る）
 //   - 削除曲は定数DB側に残っていると数に入ってしまう（判別手段が無い）
+//   - 旧筐体の曲に後から足された DX 譜面（65曲）は、足された版のプレートの対象のはずだが、
+//     定数DBからは足された版が分からないので、どのプレートにも数えていない
+//   - でらっくす MAGiCAL のプレートは名前が未確認で、定義していない
 
 const DIFFS_BM = ['BASIC', 'ADVANCED', 'EXPERT', 'MASTER'];
 const DIFFS_BR = [...DIFFS_BM, 'Re:MASTER'];
@@ -27,14 +30,18 @@ const ALL_KINDS = ['極', '将', '神', '舞舞'];
 /** @type {Plate[]} */
 export const PLATES = [
   {
-    name: '真', versions: ['', 'PLUS'], kinds: ['極', '神', '舞舞'], diffs: DIFFS_BM,
+    name: '真', versions: ['', 'PLUS'], kinds: ['極', '神', '舞舞'], diffs: DIFFS_BM, stdOnly: true,
     // 真将は存在せず、ジングルベル（STD）は対象外
     exclude: (r) => r.title === 'ジングルベル' && !r.dx,
   },
+  // 旧筐体の版はスタンダード譜面だけ。定数DBは後から足された DX 譜面にも曲の初出の版を
+  // 付けているので、絞らないと DX 譜面（ジングルベルの DX など）まで旧版のプレートに入る
   ...[
     ['超', 'GreeN'], ['檄', 'GreeN PLUS'], ['橙', 'ORANGE'], ['暁', 'ORANGE PLUS'],
     ['桃', 'PiNK'], ['櫻', 'PiNK PLUS'], ['紫', 'MURASAKi'], ['菫', 'MURASAKi PLUS'],
     ['白', 'MiLK'], ['雪', 'MiLK PLUS'], ['輝', 'FiNALE'],
+  ].map(([name, v]) => ({ name, versions: [v], kinds: ALL_KINDS, diffs: DIFFS_BM, stdOnly: true })),
+  ...[
     ['熊', 'でらっくす'], ['華', 'でらっくす PLUS'], ['爽', 'でらっくす Splash'], ['煌', 'でらっくす Splash PLUS'],
     ['宙', 'でらっくす UNiVERSE'], ['星', 'でらっくす UNiVERSE PLUS'],
     ['祭', 'でらっくす FESTiVAL'], ['祝', 'でらっくす FESTiVAL PLUS'],
