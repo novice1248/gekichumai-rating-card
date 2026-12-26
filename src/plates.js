@@ -5,8 +5,9 @@
 //   - でらっくす以降の版でSTD譜面とDX譜面のどちらも対象かは未確認。定数DBの各譜面行が持つ
 //     version で数えている（行ごとに収録版が付くので、版に属する譜面だけが数に入る）
 //   - 削除曲は定数DB側に残っていると数に入ってしまう（判別手段が無い）
-//   - 旧筐体の曲に後から足された DX 譜面（65曲）は、足された版のプレートの対象のはずだが、
-//     定数DBからは足された版が分からないので、どのプレートにも数えていない
+//   - 旧筐体の曲に後から足された DX 譜面（65曲）は、足された版のプレートの対象。定数DBは
+//     曲の初出の版しか持たないので、NET の「バージョン別」の一覧（data.versionCharts）が
+//     あればそれで対象を決める。無い古いデータは定数DBの版で数え、この譜面を数えない
 //   - でらっくす MAGiCAL のプレートは名前が未確認で、定義していない
 
 const DIFFS_BM = ['BASIC', 'ADVANCED', 'EXPERT', 'MASTER'];
@@ -16,6 +17,12 @@ const OLD_VERSIONS = ['', 'PLUS', 'GreeN', 'GreeN PLUS', 'ORANGE', 'ORANGE PLUS'
   'MURASAKi', 'MURASAKi PLUS', 'MiLK', 'MiLK PLUS', 'FiNALE'];
 
 const ALL_KINDS = ['極', '将', '神', '舞舞'];
+
+// NET の「バージョン別」の選択肢の番号（0 = maimai … 27 = MAGiCAL）と、定数DBの版の表記の対応
+export const NET_VERSIONS = [...OLD_VERSIONS, 'でらっくす', 'でらっくす PLUS', 'でらっくす Splash', 'でらっくす Splash PLUS',
+  'でらっくす UNiVERSE', 'でらっくす UNiVERSE PLUS', 'でらっくす FESTiVAL', 'でらっくす FESTiVAL PLUS',
+  'でらっくす BUDDiES', 'でらっくす BUDDiES PLUS', 'でらっくす PRiSM', 'でらっくす PRiSM PLUS',
+  'でらっくす CiRCLE', 'でらっくす CiRCLE PLUS', 'でらっくす MAGiCAL'];
 
 /**
  * @typedef {Object} Plate
@@ -97,15 +104,40 @@ export function playedIndex(data) {
   return m;
 }
 
-/** プレートの対象譜面（定数DBの行から） */
-export function plateCharts(db, plate) {
+/**
+ * NET の版ごとの一覧を「曲名|DX → 載っている版の番号」に直す。一覧が無い・欠けているなら null
+ * @param {{v: number, charts: [string, number][]}[]} [versionCharts]
+ */
+export function versionIndex(versionCharts) {
+  if (!Array.isArray(versionCharts) || !versionCharts.length) return null;
+  const m = new Map();
+  for (const { v, charts } of versionCharts) {
+    for (const [title, dx] of charts ?? []) {
+      const k = `${norm(title)}|${dx ? 1 : 0}`;
+      if (!m.has(k)) m.set(k, new Set());
+      m.get(k).add(v);
+    }
+  }
+  return m;
+}
+
+/** プレートの対象譜面。vidx（versionIndex の結果）があれば NET の一覧で、無ければ定数DBの版で決める */
+export function plateCharts(db, plate, vidx = null) {
   const vs = new Set(plate.versions);
+  const nets = new Set(plate.versions.map((v) => NET_VERSIONS.indexOf(v)));
   const diffs = new Set(plate.diffs);
   const out = [];
   for (const r of db) {
     const difficulty = DB_DIFF[r.diff];
     if (!difficulty || !diffs.has(difficulty)) continue;
-    if (!vs.has(r.version ?? '')) continue;
+    if (vidx) {
+      let at = vidx.get(`${norm(r.title)}|${r.is_dx ? 1 : 0}`);
+      if (!at) continue;
+      // 同じ曲名の別の曲が複数の版にあるときは、定数DBの版と合う方だけに入れる
+      const own = NET_VERSIONS.indexOf(r.version ?? '');
+      if (at.size > 1 && at.has(own)) at = new Set([own]);
+      if (![...at].some((v) => nets.has(v))) continue;
+    } else if (!vs.has(r.version ?? '')) continue;
     if (plate.stdOnly && r.is_dx) continue;
     if (GLOBAL_EXCLUDE.has(r.title)) continue;
     const row = { title: r.title, difficulty, dx: !!r.is_dx, level: r.const, levelUnknown: !!r.is_unknown, jacketId: r.img ?? null };
@@ -119,11 +151,11 @@ export function plateCharts(db, plate) {
  * @returns {{ total: number, done: number, remaining: object[], byDiff: object[] }}
  *   remaining は未達成の譜面（未プレイは played=null）。byDiff は難易度ごとの total / done
  */
-export function plateProgress(db, played, plate, kind) {
+export function plateProgress(db, played, plate, kind, vidx = null) {
   const rule = KIND_RULES[kind];
   let done = 0;
   const remaining = [];
-  const charts = plateCharts(db, plate);
+  const charts = plateCharts(db, plate, vidx);
   const byDiff = new Map(plate.diffs.map((d) => [d, { difficulty: d, total: 0, done: 0 }]));
   for (const c of charts) {
     const p = played.get(keyOf(c.title, c.difficulty, c.dx)) ?? null;
@@ -139,8 +171,8 @@ export function plateProgress(db, played, plate, kind) {
 }
 
 /** プレートの対象譜面それぞれについて、種類ごとの達成を付けて返す（4種類を1枚のタイルで見せる用） */
-export function plateChartStatus(db, played, plate) {
-  return plateCharts(db, plate).map((c) => {
+export function plateChartStatus(db, played, plate, vidx = null) {
+  return plateCharts(db, plate, vidx).map((c) => {
     const p = played.get(keyOf(c.title, c.difficulty, c.dx)) ?? null;
     return { ...c, played: p, ok: Object.fromEntries(plate.kinds.map((k) => [k, !!p && KIND_RULES[k].ok(p)])) };
   });
@@ -149,8 +181,9 @@ export function plateChartStatus(db, played, plate) {
 /** 全プレート×種類の一覧 */
 export function allPlateProgress(db, data) {
   const played = playedIndex(data);
+  const vidx = versionIndex(data.versionCharts);
   return PLATES.map((plate) => ({
     plate,
-    kinds: Object.fromEntries(plate.kinds.map((k) => [k, plateProgress(db, played, plate, k)])),
+    kinds: Object.fromEntries(plate.kinds.map((k) => [k, plateProgress(db, played, plate, k, vidx)])),
   }));
 }

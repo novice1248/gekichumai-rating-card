@@ -1955,7 +1955,7 @@ async function drawPlateView(ctx, W, H, dataByGame, view, { nameOverride, sigSta
   }
 
   if (s.top.length) {
-    drawPlateHead(ctx, x, ty, '近いプレート', 'いちばん残りの少ない種類で並べています。押すと下の残り譜面が切り替わります');
+    drawPlateHead(ctx, x, ty, '近いプレート', view.note ? `⚠ ${view.note}` : 'いちばん残りの少ない種類で並べています。押すと下の残り譜面が切り替わります');
     ty += PL_HEAD_H;
     const cw = (w - PL_CARD_GAP) / 2;
     const nameW = 96;

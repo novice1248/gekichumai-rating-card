@@ -179,7 +179,7 @@
   alert('ゲキチュウマイのNETサイト（maimaidx.jp / chunithm-net / ongeki-net.com）で実行してください');
 
   async function run_maimai() {
-  const VERSION = '0.3.0';
+  const VERSION = '0.4.0';
   if (!location.pathname.includes('ratingTargetMusic')) {
     alert('レーティング対象曲ページ（レコード→RATING対象曲）で実行してください\n※このページの閲覧にはmaimaiでらっくすNETのスタンダードコース（有料）加入が必要です');
     return;
@@ -485,6 +485,43 @@
     window.__grcNote = note; // 完了の画面にも残す（進捗表示はすぐ上書きされる）
   }
 
+  // ---- 版ごとの譜面の一覧（プレートの対象を決める） ----
+  // 定数DBは曲の初出の版しか持たず、旧筐体の曲に後から足された DX 譜面がどの版の
+  // プレートの対象か分からない。NET の「バージョン別」は譜面を足された版に並べているので、
+  // 版ごとに MASTER の一覧を1ページずつ読む（どの難易度でも並ぶ譜面は同じ）
+  let versionCharts = null;
+  if (extraComplete) {
+    try {
+      const parse = async (path) => {
+        const res = await fetch(`${location.origin}/maimai-mobile/record/musicVersion/${path}`);
+        return new DOMParser().parseFromString(await res.text(), 'text/html');
+      };
+      const top = await parse('');
+      const versions = [...(top.querySelector('select[name="version"]')?.options ?? [])]
+        .map((o) => ({ v: Number(o.value), name: o.textContent.trim() })).filter((o) => Number.isInteger(o.v));
+      const lists = [];
+      for (const [i, ver] of versions.entries()) {
+        window.__grcProgress?.(`プレートの対象曲を読み込み中… ${i + 1}/${versions.length}`);
+        await sleep(1200);
+        const doc = await parse(`search/?version=${ver.v}&diff=3`);
+        const charts = [...doc.querySelectorAll('.music_name_block')].map((nameEl) => {
+          // この一覧では DX/STD のアイコンがスコア枠の中にある（ジャンル別の一覧と違い、枠の親は
+          // ページ全体なので、親まで広げると他の曲のアイコンを拾う）
+          const src = nameEl.closest('[class*="_score_back"]')?.querySelector('img.music_kind_icon')?.getAttribute('src') ?? '';
+          return [nameEl.textContent.trim(), src.includes('music_dx') ? 1 : src.includes('music_standard') ? 0 : -1];
+        });
+        // 1つでも読めない版があると、その版のプレートが「対象なし」になる。半端な一覧は送らない
+        if (!charts.length) throw new Error(`${ver.name} の一覧が空`);
+        // DX/STD が読めない行があるならページの作りが変わっている。誤った対象で数えるより使わない
+        if (charts.some((c) => c[1] < 0)) throw new Error(`${ver.name} の一覧で譜面の種類が読めない`);
+        lists.push({ ...ver, charts });
+      }
+      if (lists.length) versionCharts = lists;
+    } catch (e) {
+      console.warn('[maimai] 版ごとの一覧を読めませんでした（プレートは定数DBの版で数えます）:', e.message);
+    }
+  }
+
   // ---- ジャケット（同一オリジンの公式画像→data URL） ----
   // 取得はこのページが前面にいるうちに済ませる。ツールを開いた後はこのページが
   // 背景に回り、スマホではタイマーごと止まるため、後から取りに行く方式は使えない
@@ -573,6 +610,7 @@
     out.extra = strip(extra);
     out.extraComplete = extraComplete; // プレート進捗は true のときだけ出す
   }
+  if (versionCharts) out.versionCharts = versionCharts;
   if (Object.keys(jackets).length) out.jackets = jackets;
 
   // 簡易チェックサム（気休めの抑止。コードを読める人には偽造可能 → docs/specs.md）
