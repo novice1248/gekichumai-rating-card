@@ -46,7 +46,7 @@
     .seg { display: inline-flex; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 3px; }
     .seg button { border: 0; color: var(--muted); padding: 6px 13px; border-radius: 6px; }
     .seg button[aria-pressed="true"] { background: #26305a; color: var(--text); }
-    .seg button:disabled { opacity: 0.55; }
+    .seg button[hidden] { display: none; }
     /* 難易度の札はタイルの枠と同じ色。何も選んでいなければ全部（どれも薄くしない） */
     .diffs { display: inline-flex; gap: 6px; }
     .diffs button {
