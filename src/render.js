@@ -1640,9 +1640,25 @@ const PL_HEAD_H = 34;
 /** 残り譜面をタイル用の曲データにする（未プレイは定数表の未プレイと同じ見た目になる） */
 function plateTileSong(c) {
   return c.played
-    ? { ...c.played, level: c.level }
-    : { title: c.title, difficulty: c.difficulty, dx: c.dx, level: c.level, score: -1,
+    ? { ...c.played, dx: c.dx, level: c.level, levelUnknown: c.levelUnknown }
+    : { title: c.title, difficulty: c.difficulty, dx: c.dx, level: c.level, levelUnknown: c.levelUnknown, score: -1,
         jacketUrl: null, jacketId: c.jacketId ?? null, unplayed: true };
+}
+
+// 同じ曲に STD と DX の両方があり、行は難易度でしか分かれないので、
+// どちらの譜面が残っているのかと定数をタイルの右上に出す
+function drawPlateTileTag(ctx, x, y, w, song) {
+  const lv = Number.isFinite(song.level) ? `${song.level.toFixed(1)}${song.levelUnknown ? '?' : ''}` : '';
+  const text = `${song.dx ? 'DX' : 'ST'}${lv ? ` ${lv}` : ''}`;
+  ctx.save();
+  ctx.font = `700 10px ${FONT}`;
+  const tw = ctx.measureText(text).width + 8;
+  roundRectPath(ctx, x + w - tw - 3, y + 3, tw, 15, 4);
+  ctx.fillStyle = 'rgba(8,10,22,0.82)';
+  ctx.fill();
+  ctx.fillStyle = song.dx ? '#ffd166' : '#8fd3ff';
+  ctx.fillText(text, x + w - tw + 1, y + 5);
+  ctx.restore();
 }
 
 export function plateTileSongs(view) {
@@ -1875,6 +1891,7 @@ async function drawPlateView(ctx, W, H, dataByGame, view, { nameOverride, sigSta
       drawConstLabel(ctx, x + it.x, ty + it.y, CT_LABEL_W, s.tileW, st.label, st.color);
     } else {
       await drawConstTile(ctx, x + it.x, ty + it.y, s.tileW, 'maimai', meta, it.song);
+      drawPlateTileTag(ctx, x + it.x, ty + it.y, s.tileW, it.song);
     }
   }
   if (sel.remaining.length > PL_TILE_MAX) {
