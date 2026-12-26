@@ -2,8 +2,8 @@ import { renderCard } from './render.js';
 import { validateGameData, verifySignature } from './schema.js';
 import { MOCK_DATA } from './mock.js';
 import { GAME_META, recalcRating } from './tiers.js';
-import { constTableSongs, CT_MAX_SONGS } from './render.js';
-import { PLATES, GLOBAL_EXCLUDE as PLATE_EXCLUDED_TITLES, allPlateProgress, plateLabel } from './plates.js';
+import { constTableSongs, CT_MAX_SONGS, plateAt } from './render.js';
+import { PLATES, GLOBAL_EXCLUDE as PLATE_EXCLUDED_TITLES, allPlateProgress, plateLabel, plateChartStatus, playedIndex } from './plates.js';
 
 const state = { maimai: null, chunithm: null, ongeki: null };
 const sigStates = { maimai: null, chunithm: null, ongeki: null };
@@ -269,22 +269,30 @@ async function buildPlateView(mockOn) {
     return { rows: [], message: '楽曲DBの取得に失敗しました。時間をおいて再度お試しください' };
   }
   const rows = allPlateProgress(db, data);
-  const sel = ctl('plate-select').value;
-  let pick = null;
-  if (sel) {
-    const [name, kind] = sel.split('|');
-    const plate = PLATES.find((p) => p.name === name);
-    if (plate && plate.kinds.includes(kind)) pick = { plate, kind };
-  } else {
-    // 何も選んでいなければ、未達成でいちばん近いプレートの中身を出す
-    pick = rows.flatMap((r) => r.plate.kinds.map((kind) => ({ plate: r.plate, kind, left: r.kinds[kind].total - r.kinds[kind].done })))
-      .filter((e) => e.left > 0).sort((a, b) => a.left - b.left)[0] ?? null;
+  const leftOf = (r, kind) => r.kinds[kind].total - r.kinds[kind].done;
+  let row = rows.find((r) => r.plate.name === ctl('plate-select').value) ?? null;
+  if (!row) {
+    // 何も選んでいなければ、未達成の種類がいちばん近いプレートの中身を出す
+    row = rows.flatMap((r) => r.plate.kinds.map((kind) => ({ r, left: leftOf(r, kind) })))
+      .filter((e) => e.left > 0).sort((a, b) => a.left - b.left)[0]?.r ?? null;
   }
   let selected = null;
-  if (pick) {
-    const pr = rows.find((r) => r.plate === pick.plate).kinds[pick.kind];
-    const remaining = [...pr.remaining].sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
-    selected = { plate: pick.plate, kind: pick.kind, label: plateLabel(pick.plate, pick.kind), remaining, byDiff: pr.byDiff };
+  if (row) {
+    const { plate } = row;
+    const kf = ctl('plate-kind').value;
+    const kindFilter = plate.kinds.includes(kf) ? kf : null;
+    // 4種類を1つの一覧にまとめる: どれかの種類が残っている譜面を1枚ずつ出す
+    const remaining = plateChartStatus(db, playedIndex(data), plate)
+      .filter((c) => (kindFilter ? !c.ok[kindFilter] : plate.kinds.some((k) => !c.ok[k])))
+      .sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
+    selected = {
+      plate,
+      kindFilter,
+      kinds: plate.kinds.map((kind) => ({ kind, label: plateLabel(plate, kind), ...row.kinds[kind] })),
+      // 上の難易度から
+      diffs: [...plate.diffs].reverse(),
+      remaining,
+    };
   }
   return { rows, selected, showRest: ctl('plate-show-rest').checked };
 }
@@ -521,14 +529,27 @@ for (const b of document.querySelectorAll('#view-tabs button')) {
   }
   const ps = ctl('plate-select');
   for (const p of PLATES) {
-    for (const k of p.kinds) {
-      const o = document.createElement('option');
-      o.value = `${p.name}|${k}`;
-      o.textContent = plateLabel(p, k);
-      ps.appendChild(o);
-    }
+    const o = document.createElement('option');
+    o.value = p.name;
+    o.textContent = p.name;
+    ps.appendChild(o);
   }
   ps.addEventListener('change', rerender);
+  // 画像の上のプレートを押すと、そのプレートの残り譜面に切り替える
+  const plateUnder = (e) => {
+    if (effectiveLayout() !== 'plate') return null;
+    const r = canvas.getBoundingClientRect();
+    return plateAt((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.width);
+  };
+  canvas.addEventListener('click', (e) => {
+    const name = plateUnder(e);
+    if (!name || ps.value === name) return;
+    ps.value = name;
+    rerender();
+  });
+  canvas.addEventListener('mousemove', (e) => {
+    canvas.style.cursor = plateUnder(e) ? 'pointer' : '';
+  });
 }
 
 /** 今の定数の範囲で表示する全曲取得譜面のうち、ジャケットをまだ持っていないID */
@@ -643,7 +664,7 @@ ctl('download').addEventListener('click', async () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 });
 
-for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'diff-filter', 'version-sort', 'plate-show-rest', 'show-best', 'best-count', 'show-score', 'name-override',
+for (const id of ['layout', 'tool-layout', 'tool-game', 'show-unplayed', 'diff-filter', 'version-sort', 'plate-show-rest', 'plate-kind', 'show-best', 'best-count', 'show-score', 'name-override',
   'game-maimai', 'game-chunithm', 'game-ongeki']) {
   ctl(id).addEventListener('change', rerender);
 }
