@@ -72,6 +72,8 @@
     @media (max-width: 640px) {
       .wrap { padding: 16px 12px 96px; }
       .tabs button { padding: 10px 11px; font-size: 14px; }
+      /* 選択欄が並ぶ行（プレート）は画面幅に収まらず、ページごと横にずれる */
+      .opt { flex-wrap: wrap; }
       /* 画像は長いので、作成ボタンはいつでも押せるよう画面の下に留める */
       .bar .actions {
         position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; margin: 0;
